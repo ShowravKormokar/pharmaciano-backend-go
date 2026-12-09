@@ -17,6 +17,7 @@ import (
 	"backend/internal/middleware"
 	auditmodule "backend/internal/modules/audit"
 	"backend/internal/modules/auth"
+	"backend/internal/modules/ai"
 	"backend/internal/modules/branch"
 	"backend/internal/modules/brand"
 	"backend/internal/modules/customer"
@@ -316,6 +317,7 @@ func run() error {
 		userHandler,
 		medicineHandler,
 		inventoryHandler,
+		ai.New(pg, val, log),
 	}
 	if purchaseHandler != nil {
 		modules = append(modules, purchaseHandler)
