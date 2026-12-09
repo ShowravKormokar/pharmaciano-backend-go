@@ -6,6 +6,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
+
+	"backend/internal/middleware"
+	"backend/internal/platform/db"
 )
 
 type Handler struct {
@@ -13,8 +16,23 @@ type Handler struct {
 	log *zap.Logger
 }
 
+func New(database *db.DB, v interface{}, log *zap.Logger) *Handler {
+	repo := NewRepository(database)
+	svc := NewService(repo, log)
+	return NewHandler(svc, log)
+}
+
 func NewHandler(svc *Service, log *zap.Logger) *Handler {
 	return &Handler{svc: svc, log: log}
+}
+
+func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, mw *middleware.Middleware) {
+	g := rg.Group("/ai")
+	g.GET("/runs", h.ListRuns)
+	g.POST("/runs", h.CreateRun)
+	g.GET("/runs/:org_id/:id", h.GetRun)
+	g.GET("/recommendations/:org_id/:id", h.GetRecommendation)
+	g.POST("/recommendations/:org_id/:id/review", h.ReviewRecommendation)
 }
 
 func (h *Handler) CreateRun(c *gin.Context) {
@@ -63,10 +81,10 @@ func (h *Handler) ReviewRecommendation(c *gin.Context) {
 		return
 	}
 	var body struct {
-		ReviewerID uuid.UUID       `json:"reviewer_id"`
+		ReviewerID uuid.UUID         `json:"reviewer_id"`
 		Decision   ReviewDecisionType `json:"decision"`
-		Reason     string          `json:"reason"`
-		Version    int64           `json:"version"`
+		Reason     string            `json:"reason"`
+		Version    int64             `json:"version"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
