@@ -3,6 +3,11 @@
 -- No cascading deletes from user, branch, or source aggregate into
 -- historical notification content.
 
+-- Migration 000012 introduced the original notification tables. Replace that
+-- incompatible skeleton before creating the contract-compliant schema.
+DROP TABLE IF EXISTS notification_reads CASCADE;
+DROP TABLE IF EXISTS notifications CASCADE;
+
 CREATE TABLE notifications (
   id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id       UUID NOT NULL REFERENCES organizations(id),
@@ -41,8 +46,8 @@ CREATE INDEX ix_notifications_org_branch_created
   ON notifications (organization_id, branch_id, created_at DESC, id DESC);
 
 CREATE UNIQUE INDEX ux_notification_source_event_category
-  ON notifications (organization_id, source_event_type, type)
-  WHERE source_event_type IS NOT NULL;
+  ON notifications (organization_id, event_id, type)
+  WHERE event_id IS NOT NULL;
 
 CREATE TABLE notification_recipients (
   id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
