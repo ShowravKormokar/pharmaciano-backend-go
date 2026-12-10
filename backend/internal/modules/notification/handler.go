@@ -3,14 +3,17 @@ package notification
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"backend/internal/common/constants"
 	appctx "backend/internal/common/context"
 	"backend/internal/common/httpx"
 	errs "backend/internal/errors"
@@ -174,13 +177,14 @@ func (h *Handler) CreateBroadcast(c *gin.Context) {
 		httpx.Error(c, h.log, err)
 		return
 	}
+	req.IdempotencyKey = strings.TrimSpace(c.GetHeader(constants.HeaderIdempotencyKey))
 	resp, err := h.svc.CreateBroadcast(c.Request.Context(), principal.OrgID, principal.UserID, req)
 	if err != nil {
 		httpx.Error(c, h.log, err)
 		return
 	}
 	c.Header("Location", "/api/v1/notifications/broadcasts/"+resp.ID.String())
-	httpx.OK(c, resp)
+	c.JSON(http.StatusAccepted, gin.H{"success": true, "data": resp})
 }
 
 func validateInboxQuery(values url.Values) error {
@@ -249,28 +253,7 @@ func parseUUIDParam(c *gin.Context, key string) (uuid.UUID, error) {
 }
 
 func inboxSortKey(orgID uuid.UUID, userID uuid.UUID, branchIDs []uuid.UUID, f InboxFilter) string {
-	branchIDStrs := make([]string, 0, len(branchIDs))
-	for _, id := range branchIDs {
-		branchIDStrs = append(branchIDStrs, id.String())
-	}
-	payload := struct {
-		OrgID     string
-		UserID    string
-		BranchIDs []string
-		Type      string
-		Priority  string
-		From      string
-		To        string
-	}{
-		OrgID:     orgID.String(),
-		UserID:    userID.String(),
-		BranchIDs: branchIDStrs,
-		Type:      f.Type,
-		Priority:  string(f.Priority),
-		From:      f.From.String(),
-		To:        f.To.String(),
-	}
-	return "notifications:inbox:v1:" + payload.OrgID + ":" + payload.UserID + ":" + payload.Type
+	return inboxSortKeyForRepository(orgID, userID, branchIDs, f)
 }
 
 func branchIDsString(ids []uuid.UUID) string {
