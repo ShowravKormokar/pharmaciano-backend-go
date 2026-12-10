@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -13,9 +14,12 @@ import (
 	"github.com/google/uuid"
 
 	"backend/internal/common"
+	appctx "backend/internal/common/context"
 	errs "backend/internal/errors"
 	"backend/internal/platform/db"
 	"backend/pkg/pagination"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var ErrNotFound = errors.New("notification: not found or not owned")
@@ -50,10 +54,13 @@ func (r *Repository) List(ctx context.Context, orgID uuid.UUID, userID uuid.UUID
 	argN := 2
 
 	if f.IsRead != nil {
-		argN++
-		args = append(args, *f.IsRead)
-		where = append(where, "r.read_at IS NOT NULL = $"+strconv.Itoa(argN))
+		if *f.IsRead {
+			where = append(where, "r.read_at IS NOT NULL")
+		} else {
+			where = append(where, "r.read_at IS NULL")
+		}
 	}
+	where = append(where, "r.dismissed_at IS NULL")
 	if f.Type != "" {
 		argN++
 		args = append(args, f.Type)
@@ -92,6 +99,11 @@ func (r *Repository) List(ctx context.Context, orgID uuid.UUID, userID uuid.UUID
 	if f.Cursor != "" {
 		decoded, err := r.cursorCodec.Decode(f.Cursor)
 		if err != nil || decoded.CreatedAt.IsZero() || decoded.ID == uuid.Nil {
+			return nil, 0, false, errs.Validation("invalid pagination cursor")
+		}
+		// Handler provides a canonical sort key. Do not allow a cursor from a
+		// different principal, scope, or filter to be reused.
+		if err := decoded.ValidateSortKey(inboxSortKeyForRepository(orgID, userID, branchIDs, f)); err != nil {
 			return nil, 0, false, errs.Validation("invalid pagination cursor")
 		}
 		cursor = &decoded
@@ -135,9 +147,6 @@ func (r *Repository) List(ctx context.Context, orgID uuid.UUID, userID uuid.UUID
 		); err != nil {
 			return nil, 0, false, errs.DatabaseError(err)
 		}
-		if len(items) == limit {
-			return items, 0, true, nil
-		}
 		if branchID != nil {
 			item.BranchID = branchID
 		}
@@ -157,7 +166,7 @@ func (r *Repository) List(ctx context.Context, orgID uuid.UUID, userID uuid.UUID
 	}
 
 	hasMore := false
-	if len(items) > 0 && len(items) == limit {
+	if len(items) > limit {
 		hasMore = true
 		items = items[:len(items)-1]
 	}
@@ -173,16 +182,26 @@ func (r *Repository) UnreadCount(ctx context.Context, orgID uuid.UUID, userID uu
 	if orgID == uuid.Nil || userID == uuid.Nil {
 		return UnreadCountDTO{}, errs.Validation("organization and user are required")
 	}
-	const query = `
+	branchIDs := appctx.BranchIDs(ctx)
+	args := []any{orgID, userID, time.Now().UTC()}
+	where := ""
+	if len(branchIDs) > 0 {
+		args = append(args, branchIDs)
+		where = "AND (n.branch_id IS NULL OR n.branch_id = ANY($4::uuid[]))"
+	} else {
+		where = ""
+	}
+	query := `
 		SELECT COUNT(*), COALESCE(MAX(n.created_at), MAX(r.created_at))
 		FROM notification_recipients AS r
 		JOIN notifications AS n ON n.id = r.notification_id AND n.organization_id = r.organization_id
 		WHERE r.organization_id = $1 AND r.user_id = $2
 		  AND r.read_at IS NULL AND r.dismissed_at IS NULL
-		  AND (n.expires_at IS NULL OR n.expires_at > $3)`
+		  AND (n.expires_at IS NULL OR n.expires_at > $3)
+		  ` + where
 	var count int64
 	var updatedAt time.Time
-	err := r.db.ReadFromCtx(ctx).QueryRow(ctx, query, orgID, userID, time.Now().UTC()).Scan(&count, &updatedAt)
+	err := r.db.ReadFromCtx(ctx).QueryRow(ctx, query, args...).Scan(&count, &updatedAt)
 	if err != nil {
 		return UnreadCountDTO{}, errs.DatabaseError(err)
 	}
@@ -194,7 +213,14 @@ func (r *Repository) MarkRead(ctx context.Context, orgID uuid.UUID, userID uuid.
 		return errs.Validation("organization, user and notification id are required")
 	}
 	now := time.Now().UTC()
-	const query = `
+	args := []any{orgID, userID, notificationID, now}
+	branchPredicate := ""
+	branchIDs := appctx.BranchIDs(ctx)
+	if len(branchIDs) > 0 {
+		args = append(args, branchIDs)
+		branchPredicate = "AND (n.branch_id IS NULL OR n.branch_id = ANY($5::uuid[]))"
+	}
+	query := `
 		UPDATE notification_recipients AS r
 		SET read_at = COALESCE(r.read_at, $4)
 		FROM notifications AS n
@@ -203,8 +229,10 @@ func (r *Repository) MarkRead(ctx context.Context, orgID uuid.UUID, userID uuid.
 		  AND n.organization_id = $1
 		  AND r.user_id = $2
 		  AND r.notification_id = $3
-		  AND (n.expires_at IS NULL OR n.expires_at > $4)`
-	tag, err := r.db.FromCtx(ctx).Exec(ctx, query, orgID, userID, notificationID, now)
+		  AND r.dismissed_at IS NULL
+		  AND (n.expires_at IS NULL OR n.expires_at > $4)
+		  ` + branchPredicate
+	tag, err := r.db.FromCtx(ctx).Exec(ctx, query, args...)
 	if err != nil {
 		return errs.DatabaseError(err)
 	}
@@ -219,7 +247,14 @@ func (r *Repository) MarkAllRead(ctx context.Context, orgID uuid.UUID, userID uu
 		return 0, time.Time{}, errs.Validation("organization and user are required")
 	}
 	now := time.Now().UTC()
-	const query = `
+	args := []any{orgID, userID, now}
+	branchPredicate := ""
+	branchIDs := appctx.BranchIDs(ctx)
+	if len(branchIDs) > 0 {
+		args = append(args, branchIDs)
+		branchPredicate = "AND (n.branch_id IS NULL OR n.branch_id = ANY($4::uuid[]))"
+	}
+	query := `
 		UPDATE notification_recipients AS r
 		SET read_at = COALESCE(r.read_at, $3)
 		FROM notifications AS n
@@ -230,8 +265,9 @@ func (r *Repository) MarkAllRead(ctx context.Context, orgID uuid.UUID, userID uu
 		  AND r.read_at IS NULL
 		  AND r.dismissed_at IS NULL
 		  AND (n.expires_at IS NULL OR n.expires_at > $3)
+		  ` + branchPredicate + `
 		RETURNING r.id`
-	rows, err := r.db.FromCtx(ctx).Query(ctx, query, orgID, userID, now)
+	rows, err := r.db.FromCtx(ctx).Query(ctx, query, args...)
 	if err != nil {
 		return 0, time.Time{}, errs.DatabaseError(err)
 	}
@@ -251,7 +287,14 @@ func (r *Repository) Dismiss(ctx context.Context, orgID uuid.UUID, userID uuid.U
 		return errs.Validation("organization, user and notification id are required")
 	}
 	now := time.Now().UTC()
-	const query = `
+	args := []any{orgID, userID, notificationID, now}
+	branchPredicate := ""
+	branchIDs := appctx.BranchIDs(ctx)
+	if len(branchIDs) > 0 {
+		args = append(args, branchIDs)
+		branchPredicate = "AND (n.branch_id IS NULL OR n.branch_id = ANY($5::uuid[]))"
+	}
+	query := `
 		UPDATE notification_recipients AS r
 		SET dismissed_at = COALESCE(r.dismissed_at, $4)
 		FROM notifications AS n
@@ -259,8 +302,9 @@ func (r *Repository) Dismiss(ctx context.Context, orgID uuid.UUID, userID uuid.U
 		  AND n.organization_id = r.organization_id
 		  AND n.organization_id = $1
 		  AND r.user_id = $2
-		  AND r.notification_id = $3`
-	tag, err := r.db.FromCtx(ctx).Exec(ctx, query, orgID, userID, notificationID, now)
+		  AND r.notification_id = $3
+		  ` + branchPredicate
+	tag, err := r.db.FromCtx(ctx).Exec(ctx, query, args...)
 	if err != nil {
 		return errs.DatabaseError(err)
 	}
@@ -295,8 +339,23 @@ func (r *Repository) CreateBroadcast(ctx context.Context, orgID uuid.UUID, creat
 	}
 	id := uuid.New()
 	now := time.Now().UTC()
-	idempotencyKey := now.UTC().Format(time.RFC3339Nano) + ":" + creatorID.String()
-	reqHash := sha256.Sum256([]byte(idempotencyKey))
+	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
+	if idempotencyKey == "" {
+		return nil, errs.Validation("Idempotency-Key is required")
+	}
+	normalized := struct {
+		Scope     BroadcastScope `json:"scope"`
+		TargetID  *uuid.UUID     `json:"target_id"`
+		Title     string         `json:"title"`
+		Message   string         `json:"message"`
+		Priority  Priority       `json:"priority"`
+		ActionURL *string        `json:"action_url"`
+	}{req.Scope, req.TargetID, req.Title, req.Message, req.Priority, req.ActionURL}
+	normalizedJSON, err := json.Marshal(normalized)
+	if err != nil {
+		return nil, errs.Internal(fmt.Errorf("normalize broadcast request: %w", err))
+	}
+	reqHash := sha256.Sum256(normalizedJSON)
 	hash := hex.EncodeToString(reqHash[:])
 
 	var broadcast NotificationBroadcast
@@ -313,7 +372,7 @@ func (r *Repository) CreateBroadcast(ctx context.Context, orgID uuid.UUID, creat
 			audience_count, inserted_count, suppressed_count, failed_count,
 			idempotency_key, request_hash, failure_code, created_at, updated_at
 	`
-	err := r.db.FromCtx(ctx).QueryRow(ctx, query,
+	err = r.db.FromCtx(ctx).QueryRow(ctx, query,
 		id, orgID, creatorID, string(req.Scope), req.TargetID, req.Title, req.Message,
 		string(req.Priority), req.ActionURL, BroadcastStatusPending, now,
 		idempotencyKey, hash, now,
@@ -327,6 +386,31 @@ func (r *Repository) CreateBroadcast(ctx context.Context, orgID uuid.UUID, creat
 		&broadcast.CreatedAt, &broadcast.UpdatedAt,
 	)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			const existingQuery = `
+				SELECT id, organization_id, creator_user_id, scope, target_id, title, message,
+				       priority, action_url, status, requested_at, started_at, finished_at,
+				       audience_count, inserted_count, suppressed_count, failed_count,
+				       idempotency_key, request_hash, failure_code, created_at, updated_at
+				FROM notification_broadcasts
+				WHERE organization_id = $1 AND idempotency_key = $2`
+			if scanErr := r.db.FromCtx(ctx).QueryRow(ctx, existingQuery, orgID, idempotencyKey).Scan(
+				&broadcast.ID, &broadcast.OrganizationID, &broadcast.CreatorUserID,
+				&broadcast.Scope, &broadcast.TargetID, &broadcast.Title, &broadcast.Message,
+				&broadcast.Priority, &broadcast.ActionURL, &broadcast.Status, &broadcast.RequestedAt,
+				&broadcast.StartedAt, &broadcast.FinishedAt, &broadcast.AudienceCount,
+				&broadcast.InsertedCount, &broadcast.SuppressedCount, &broadcast.FailedCount,
+				&broadcast.IdempotencyKey, &broadcast.RequestHash, &broadcast.FailureCode,
+				&broadcast.CreatedAt, &broadcast.UpdatedAt,
+			); scanErr == nil {
+				if broadcast.RequestHash != hash {
+					return nil, errs.New(errs.CodeIdempotencyConflict, "the same Idempotency-Key was used with a different broadcast")
+				}
+				broadcast.BaseModel = common.BaseModel{ID: broadcast.ID, CreatedAt: broadcast.CreatedAt, UpdatedAt: broadcast.UpdatedAt}
+				return &broadcast, nil
+			}
+		}
 		return nil, errs.DatabaseError(err)
 	}
 	broadcast.BaseModel = common.BaseModel{
@@ -335,4 +419,30 @@ func (r *Repository) CreateBroadcast(ctx context.Context, orgID uuid.UUID, creat
 		UpdatedAt: broadcast.UpdatedAt,
 	}
 	return &broadcast, nil
+}
+
+func inboxSortKeyForRepository(orgID uuid.UUID, userID uuid.UUID, branchIDs []uuid.UUID, f InboxFilter) string {
+	branchParts := make([]string, 0, len(branchIDs))
+	for _, id := range branchIDs {
+		branchParts = append(branchParts, id.String())
+	}
+	isRead := ""
+	if f.IsRead != nil {
+		if *f.IsRead {
+			isRead = "true"
+		} else {
+			isRead = "false"
+		}
+	}
+	from, to := "", ""
+	if f.From != nil {
+		from = f.From.UTC().Format(time.RFC3339Nano)
+	}
+	if f.To != nil {
+		to = f.To.UTC().Format(time.RFC3339Nano)
+	}
+	return "notifications:inbox:v1:" + strings.Join([]string{
+		orgID.String(), userID.String(), strings.Join(branchParts, ","),
+		isRead, f.Type, string(f.Priority), from, to,
+	}, ":")
 }
