@@ -32,12 +32,13 @@ type ReadAllResponse struct {
 }
 
 type BroadcastRequest struct {
-	Scope     BroadcastScope `json:"scope" binding:"required"`
-	TargetID  *uuid.UUID     `json:"target_id"`
-	Title     string         `json:"title" binding:"required"`
-	Message   string         `json:"message" binding:"required"`
-	Priority  Priority       `json:"priority"`
-	ActionURL *string        `json:"action_url"`
+	Scope          BroadcastScope `json:"scope" binding:"required"`
+	TargetID       *uuid.UUID     `json:"target_id"`
+	Title          string         `json:"title" binding:"required"`
+	Message        string         `json:"message" binding:"required"`
+	Priority       Priority       `json:"priority"`
+	ActionURL      *string        `json:"action_url"`
+	IdempotencyKey string         `json:"-"`
 }
 
 type BroadcastResponse struct {
