@@ -27,7 +27,8 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, mw *middleware.Middleware)
 	}
 	broadcast := func(handler gin.HandlerFunc) []gin.HandlerFunc {
 		return append([]gin.HandlerFunc{mw.RateLimit("broadcast")},
-			append(mw.Protected(constants.ModuleNotifications, constants.ActionBroadcast), handler)...)
+			append(mw.Protected(constants.ModuleNotifications, constants.ActionBroadcast),
+				append([]gin.HandlerFunc{mw.Idempotency(), mw.Audit()}, handler)...)...)
 	}
 
 	group.GET("", read(h.List)...)
