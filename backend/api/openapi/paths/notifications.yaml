@@ -1,0 +1,91 @@
+'/notifications':
+  get:
+    tags: [notifications]
+    summary: List the authenticated user's inbox
+    security: [{ bearerAuth: [] }]
+    parameters:
+      - in: query
+        name: is_read
+        schema: { type: boolean }
+      - in: query
+        name: type
+        schema: { type: string, maxLength: 128 }
+      - in: query
+        name: priority
+        schema: { type: string, enum: [low, normal, high, critical] }
+      - in: query
+        name: limit
+        schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      - in: query
+        name: cursor
+        schema: { type: string }
+    responses:
+      '200':
+        description: Inbox page
+      '401': { $ref: '../components/responses/error.yaml#/Unauthorized' }
+
+'/notifications/unread-count':
+  get:
+    tags: [notifications]
+    security: [{ bearerAuth: [] }]
+    responses:
+      '200': { description: Unread count }
+
+'/notifications/read-all':
+  post:
+    tags: [notifications]
+    security: [{ bearerAuth: [] }]
+    parameters:
+      - $ref: '../components/parameters/pagination.yaml#/IdempotencyKey'
+    responses:
+      '200': { description: All eligible inbox entries marked read }
+
+'/notifications/{id}/read':
+  post:
+    tags: [notifications]
+    security: [{ bearerAuth: [] }]
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    responses:
+      '200': { description: Notification marked read }
+      '404': { $ref: '../components/responses/error.yaml#/NotFound' }
+
+'/notifications/{id}':
+  delete:
+    tags: [notifications]
+    security: [{ bearerAuth: [] }]
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    responses:
+      '204': { description: Notification dismissed }
+      '404': { $ref: '../components/responses/error.yaml#/NotFound' }
+
+'/notifications/broadcast':
+  post:
+    tags: [notifications]
+    summary: Create an asynchronous tenant broadcast
+    security: [{ bearerAuth: [] }]
+    parameters:
+      - $ref: '../components/parameters/pagination.yaml#/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [scope, title, message]
+            properties:
+              scope: { type: string, enum: [org, branch, role, user] }
+              target_id: { type: string, format: uuid, nullable: true }
+              title: { type: string, minLength: 1, maxLength: 200 }
+              message: { type: string, minLength: 1, maxLength: 2000 }
+              priority: { type: string, enum: [low, normal, high], default: normal }
+              action_url: { type: string, pattern: '^/[a-zA-Z0-9_/.-]*$', nullable: true }
+    responses:
+      '202': { description: Broadcast accepted }
