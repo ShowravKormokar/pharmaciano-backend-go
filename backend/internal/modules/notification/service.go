@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -120,14 +124,70 @@ func (s *Service) CreateBroadcast(ctx context.Context, orgID uuid.UUID, creatorI
 	if !req.Priority.Valid() {
 		req.Priority = PriorityNormal
 	}
-	if req.Title == "" || req.Message == "" {
-		return BroadcastResponse{}, errs.Validation("title and message are required")
+	title := strings.TrimSpace(req.Title)
+	message := strings.TrimSpace(req.Message)
+	if title == "" || len([]rune(title)) > 200 {
+		return BroadcastResponse{}, errs.Validation("title must contain 1 to 200 characters")
 	}
+	if message == "" || len([]rune(message)) > 2000 {
+		return BroadcastResponse{}, errs.Validation("message must contain 1 to 2000 characters")
+	}
+	if containsControl(title) || containsControl(message) {
+		return BroadcastResponse{}, errs.Validation("title and message must be plain text")
+	}
+	if req.Priority == PriorityCritical {
+		return BroadcastResponse{}, errs.Validation("critical priority requires a separate category policy")
+	}
+	if req.ActionURL != nil {
+		actionURL, err := validateActionURL(*req.ActionURL)
+		if err != nil {
+			return BroadcastResponse{}, err
+		}
+		req.ActionURL = &actionURL
+	}
+	if req.IdempotencyKey == "" {
+		return BroadcastResponse{}, errs.Validation("Idempotency-Key is required")
+	}
+	req.Title = title
+	req.Message = message
 	broadcast, err := s.repo.CreateBroadcast(ctx, orgID, creatorID, req)
 	if err != nil {
+		var appErr *errs.AppError
+		if errors.As(err, &appErr) {
+			return BroadcastResponse{}, appErr
+		}
 		return BroadcastResponse{}, errs.DatabaseError(err)
 	}
 	return BroadcastResponse{ID: broadcast.ID, Status: broadcast.Status}, nil
+}
+
+func containsControl(value string) bool {
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+var actionPrefix = regexp.MustCompile(`^/[a-zA-Z0-9][a-zA-Z0-9_/.-]*$`)
+
+func validateActionURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", errs.Validation("action_url must be empty or an internal relative route")
+	}
+	if !actionPrefix.MatchString(raw) || strings.HasPrefix(raw, "//") || strings.Contains(raw, "\\") ||
+		strings.Contains(strings.ToLower(raw), "javascript:") ||
+		strings.Contains(strings.ToLower(raw), "data:") ||
+		strings.Contains(raw, "..") {
+		return "", errs.Validation("action_url must be an internal relative route")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errs.Validation("action_url must be an internal relative route")
+	}
+	return raw, nil
 }
 
 // publishHint fires a best-effort realtime ID hint after a commit. Failure is
