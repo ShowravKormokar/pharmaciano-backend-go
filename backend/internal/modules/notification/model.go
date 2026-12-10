@@ -119,7 +119,7 @@ type NotificationBroadcast struct {
 	common.BaseModel
 
 	OrganizationID  uuid.UUID       `db:"organization_id" json:"-"`
-	CreatorUserID   uuid.UUID       `db:"created_by_user_id" json:"-"`
+	CreatorUserID   uuid.UUID       `db:"creator_user_id" json:"-"`
 	Scope           BroadcastScope  `db:"scope" json:"-"`
 	TargetID        *uuid.UUID      `db:"target_id" json:"-"`
 	Title           string          `db:"title" json:"-"`
