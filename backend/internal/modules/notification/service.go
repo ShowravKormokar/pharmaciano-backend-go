@@ -63,10 +63,7 @@ func (s *Service) Read(ctx context.Context, orgID uuid.UUID, userID uuid.UUID, n
 		return errs.Validation("organization, user and notification id are required")
 	}
 	if err := s.repo.MarkRead(ctx, orgID, userID, notificationID); err != nil {
-		if errors.Is(err, db.ErrNoRows) {
-			return errs.NotFound("notification")
-		}
-		return errs.DatabaseError(err)
+		return mapRepositoryError(err, "notification")
 	}
 	return nil
 }
@@ -80,7 +77,7 @@ func (s *Service) ReadAll(ctx context.Context, orgID uuid.UUID, userID uuid.UUID
 	}
 	affected, updatedAt, err := s.repo.MarkAllRead(ctx, orgID, userID)
 	if err != nil {
-		return ReadAllResponse{}, errs.DatabaseError(err)
+		return ReadAllResponse{}, mapRepositoryError(err, "notification")
 	}
 	return ReadAllResponse{Affected: affected, UpdatedAt: updatedAt}, nil
 }
@@ -93,10 +90,7 @@ func (s *Service) Dismiss(ctx context.Context, orgID uuid.UUID, userID uuid.UUID
 		return errs.Validation("organization, user and notification id are required")
 	}
 	if err := s.repo.Dismiss(ctx, orgID, userID, notificationID); err != nil {
-		if errors.Is(err, db.ErrNoRows) {
-			return errs.NotFound("notification")
-		}
-		return errs.DatabaseError(err)
+		return mapRepositoryError(err, "notification")
 	}
 	return nil
 }
@@ -161,6 +155,17 @@ func (s *Service) CreateBroadcast(ctx context.Context, orgID uuid.UUID, creatorI
 	return BroadcastResponse{ID: broadcast.ID, Status: broadcast.Status}, nil
 }
 
+func mapRepositoryError(err error, notFound string) error {
+	var appErr *errs.AppError
+	if errors.As(err, &appErr) {
+		return appErr
+	}
+	if errors.Is(err, db.ErrNoRows) {
+		return errs.NotFound(notFound)
+	}
+	return errs.DatabaseError(err)
+}
+
 func containsControl(value string) bool {
 	for _, r := range value {
 		if unicode.IsControl(r) {
@@ -170,7 +175,7 @@ func containsControl(value string) bool {
 	return false
 }
 
-var actionPrefix = regexp.MustCompile(`^/[a-zA-Z0-9][a-zA-Z0-9_/.-]*$`)
+var actionPrefix = regexp.MustCompile(`^/[a-zA-Z0-9][a-zA-Z0-9_/-]*$`)
 
 func validateActionURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
