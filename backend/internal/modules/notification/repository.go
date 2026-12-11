@@ -84,16 +84,14 @@ func (r *Repository) List(ctx context.Context, orgID uuid.UUID, userID uuid.UUID
 		args = append(args, *f.To)
 		where = append(where, "n.created_at < $"+strconv.Itoa(argN))
 	}
-	if len(branchIDs) > 0 {
-		argN++
-		args = append(args, branchIDs)
-		where = append(where, "(n.branch_id IS NULL OR n.branch_id = ANY($"+strconv.Itoa(argN)+"::uuid[]))")
-	} else {
-		where = append(where, "n.branch_id IS NULL")
-	}
+	branchPredicate, args := branchVisibilityPredicate("n", branchIDs, args)
+	where = append(where, branchPredicate)
+	argN = len(args)
 	argN++
 	args = append(args, time.Now().UTC())
 	where = append(where, "(n.expires_at IS NULL OR n.expires_at > $"+strconv.Itoa(argN)+")")
+	countArgs := append([]any(nil), args...)
+	countWhere := append([]string(nil), where...)
 
 	var cursor *pagination.Cursor
 	if f.Cursor != "" {
@@ -114,6 +112,16 @@ func (r *Repository) List(ctx context.Context, orgID uuid.UUID, userID uuid.UUID
 		argN++
 		args = append(args, cursor.ID)
 		where = append(where, "(n.created_at, n.id) < ($"+strconv.Itoa(argN-1)+", $"+strconv.Itoa(argN)+")")
+	}
+
+	var total int64
+	countQuery := `
+		SELECT COUNT(*)
+		FROM notification_recipients AS r
+		JOIN notifications AS n ON n.id = r.notification_id AND n.organization_id = r.organization_id
+		WHERE ` + strings.Join(countWhere, " AND ")
+	if err := r.db.ReadFromCtx(ctx).QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, false, errs.DatabaseError(err)
 	}
 
 	query := `
@@ -170,11 +178,6 @@ func (r *Repository) List(ctx context.Context, orgID uuid.UUID, userID uuid.UUID
 		hasMore = true
 		items = items[:len(items)-1]
 	}
-	var total int64
-	if !hasMore {
-		total = int64(len(items))
-	}
-
 	return items, total, hasMore, nil
 }
 
@@ -184,21 +187,15 @@ func (r *Repository) UnreadCount(ctx context.Context, orgID uuid.UUID, userID uu
 	}
 	branchIDs := appctx.BranchIDs(ctx)
 	args := []any{orgID, userID, time.Now().UTC()}
-	where := ""
-	if len(branchIDs) > 0 {
-		args = append(args, branchIDs)
-		where = "AND (n.branch_id IS NULL OR n.branch_id = ANY($4::uuid[]))"
-	} else {
-		where = ""
-	}
+	branchPredicate, args := branchVisibilityPredicate("n", branchIDs, args)
 	query := `
-		SELECT COUNT(*), COALESCE(MAX(n.created_at), MAX(r.created_at))
+		SELECT COUNT(*), COALESCE(MAX(n.created_at), MAX(r.created_at), '1970-01-01'::timestamptz)
 		FROM notification_recipients AS r
 		JOIN notifications AS n ON n.id = r.notification_id AND n.organization_id = r.organization_id
 		WHERE r.organization_id = $1 AND r.user_id = $2
 		  AND r.read_at IS NULL AND r.dismissed_at IS NULL
 		  AND (n.expires_at IS NULL OR n.expires_at > $3)
-		  ` + where
+		  AND ` + branchPredicate
 	var count int64
 	var updatedAt time.Time
 	err := r.db.ReadFromCtx(ctx).QueryRow(ctx, query, args...).Scan(&count, &updatedAt)
@@ -214,12 +211,8 @@ func (r *Repository) MarkRead(ctx context.Context, orgID uuid.UUID, userID uuid.
 	}
 	now := time.Now().UTC()
 	args := []any{orgID, userID, notificationID, now}
-	branchPredicate := ""
 	branchIDs := appctx.BranchIDs(ctx)
-	if len(branchIDs) > 0 {
-		args = append(args, branchIDs)
-		branchPredicate = "AND (n.branch_id IS NULL OR n.branch_id = ANY($5::uuid[]))"
-	}
+	branchPredicate, args := branchVisibilityPredicate("n", branchIDs, args)
 	query := `
 		UPDATE notification_recipients AS r
 		SET read_at = COALESCE(r.read_at, $4)
@@ -231,7 +224,7 @@ func (r *Repository) MarkRead(ctx context.Context, orgID uuid.UUID, userID uuid.
 		  AND r.notification_id = $3
 		  AND r.dismissed_at IS NULL
 		  AND (n.expires_at IS NULL OR n.expires_at > $4)
-		  ` + branchPredicate
+		  AND ` + branchPredicate
 	tag, err := r.db.FromCtx(ctx).Exec(ctx, query, args...)
 	if err != nil {
 		return errs.DatabaseError(err)
@@ -247,37 +240,44 @@ func (r *Repository) MarkAllRead(ctx context.Context, orgID uuid.UUID, userID uu
 		return 0, time.Time{}, errs.Validation("organization and user are required")
 	}
 	now := time.Now().UTC()
-	args := []any{orgID, userID, now}
-	branchPredicate := ""
-	branchIDs := appctx.BranchIDs(ctx)
-	if len(branchIDs) > 0 {
-		args = append(args, branchIDs)
-		branchPredicate = "AND (n.branch_id IS NULL OR n.branch_id = ANY($4::uuid[]))"
-	}
-	query := `
-		UPDATE notification_recipients AS r
-		SET read_at = COALESCE(r.read_at, $3)
-		FROM notifications AS n
-		WHERE n.id = r.notification_id
-		  AND n.organization_id = r.organization_id
-		  AND n.organization_id = $1
-		  AND r.user_id = $2
-		  AND r.read_at IS NULL
-		  AND r.dismissed_at IS NULL
-		  AND (n.expires_at IS NULL OR n.expires_at > $3)
-		  ` + branchPredicate + `
-		RETURNING r.id`
-	rows, err := r.db.FromCtx(ctx).Query(ctx, query, args...)
-	if err != nil {
-		return 0, time.Time{}, errs.DatabaseError(err)
-	}
-	defer rows.Close()
 	var affected int64
-	for rows.Next() {
-		affected++
-	}
-	if err := rows.Err(); err != nil {
-		return 0, time.Time{}, errs.DatabaseError(err)
+	branchIDs := appctx.BranchIDs(ctx)
+	const batchSize = 500
+	for {
+		batchAffected := int64(0)
+		err := r.db.WithTx(ctx, func(txCtx context.Context) error {
+			args := []any{orgID, userID, now, batchSize}
+			branchPredicate, args := branchVisibilityPredicate("n", branchIDs, args)
+			query := `
+				WITH candidates AS (
+					SELECT r.id
+					FROM notification_recipients AS r
+					JOIN notifications AS n
+					  ON n.id = r.notification_id AND n.organization_id = r.organization_id
+					WHERE r.organization_id = $1 AND r.user_id = $2
+					  AND r.read_at IS NULL AND r.dismissed_at IS NULL
+					  AND (n.expires_at IS NULL OR n.expires_at > $3)
+					  AND ` + branchPredicate + `
+					ORDER BY r.created_at, r.id
+					LIMIT $4
+					FOR UPDATE OF r
+				), updated AS (
+					UPDATE notification_recipients AS r
+					SET read_at = COALESCE(r.read_at, $3)
+					FROM candidates AS c
+					WHERE r.id = c.id
+					RETURNING r.id
+				)
+				SELECT count(*) FROM updated`
+			return r.db.FromCtx(txCtx).QueryRow(txCtx, query, args...).Scan(&batchAffected)
+		})
+		if err != nil {
+			return affected, time.Time{}, errs.DatabaseError(err)
+		}
+		affected += batchAffected
+		if batchAffected < batchSize {
+			break
+		}
 	}
 	return affected, now, nil
 }
@@ -288,12 +288,8 @@ func (r *Repository) Dismiss(ctx context.Context, orgID uuid.UUID, userID uuid.U
 	}
 	now := time.Now().UTC()
 	args := []any{orgID, userID, notificationID, now}
-	branchPredicate := ""
 	branchIDs := appctx.BranchIDs(ctx)
-	if len(branchIDs) > 0 {
-		args = append(args, branchIDs)
-		branchPredicate = "AND (n.branch_id IS NULL OR n.branch_id = ANY($5::uuid[]))"
-	}
+	branchPredicate, args := branchVisibilityPredicate("n", branchIDs, args)
 	query := `
 		UPDATE notification_recipients AS r
 		SET dismissed_at = COALESCE(r.dismissed_at, $4)
@@ -303,7 +299,7 @@ func (r *Repository) Dismiss(ctx context.Context, orgID uuid.UUID, userID uuid.U
 		  AND n.organization_id = $1
 		  AND r.user_id = $2
 		  AND r.notification_id = $3
-		  ` + branchPredicate
+		  AND ` + branchPredicate
 	tag, err := r.db.FromCtx(ctx).Exec(ctx, query, args...)
 	if err != nil {
 		return errs.DatabaseError(err)
@@ -419,6 +415,15 @@ func (r *Repository) CreateBroadcast(ctx context.Context, orgID uuid.UUID, creat
 		UpdatedAt: broadcast.UpdatedAt,
 	}
 	return &broadcast, nil
+}
+
+func branchVisibilityPredicate(alias string, branchIDs []uuid.UUID, args []any) (string, []any) {
+	if len(branchIDs) == 0 {
+		return "TRUE", args
+	}
+	args = append(args, branchIDs)
+	return "(" + alias + ".branch_id IS NULL OR " + alias + ".branch_id = ANY($" +
+		strconv.Itoa(len(args)) + "::uuid[]))", args
 }
 
 func inboxSortKeyForRepository(orgID uuid.UUID, userID uuid.UUID, branchIDs []uuid.UUID, f InboxFilter) string {
