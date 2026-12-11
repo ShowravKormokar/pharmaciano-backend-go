@@ -15,9 +15,9 @@ import (
 	"go.uber.org/zap"
 
 	"backend/internal/middleware"
+	"backend/internal/modules/ai"
 	auditmodule "backend/internal/modules/audit"
 	"backend/internal/modules/auth"
-	"backend/internal/modules/ai"
 	"backend/internal/modules/branch"
 	"backend/internal/modules/brand"
 	"backend/internal/modules/customer"
@@ -317,10 +317,19 @@ func run() error {
 		userHandler,
 		medicineHandler,
 		inventoryHandler,
-		ai.New(pg, val, log),
 	}
 	if purchaseHandler != nil {
 		modules = append(modules, purchaseHandler)
+	}
+
+	aiOutbox, err := outbox.NewStore(pg, cfg.Outbox.MaxPayloadBytes)
+	if err != nil {
+		return fmt.Errorf("AI outbox store init: %w", err)
+	}
+	if cfg.AI.Enabled && cfg.Features.AIForecasting {
+		modules = append(modules, ai.NewWithOutbox(pg, aiOutbox, val, log))
+	} else {
+		log.Info("AI forecasting API disabled by configuration")
 	}
 
 	// Notification module (always mounted).

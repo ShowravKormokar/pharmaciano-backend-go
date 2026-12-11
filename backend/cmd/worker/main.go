@@ -16,6 +16,7 @@ import (
 	"backend/internal/common/constants"
 	"backend/internal/jobs"
 	"backend/internal/jobs/handlers"
+	"backend/internal/modules/notification"
 	"backend/internal/modules/report"
 	reportports "backend/internal/modules/report/ports"
 	"backend/internal/platform/config"
@@ -87,6 +88,9 @@ func run() error {
 		}
 
 		registry := outbox.NewRegistry()
+		if err := notification.RegisterAIOutboxHandlers(registry, database); err != nil {
+			return fmt.Errorf("notification outbox handler registration: %w", err)
+		}
 
 		// Report generation task handler (gated behind cfg.Report.Enabled;
 		// stays unregistered until release gates pass, REPORT_CONTRACT §22).
