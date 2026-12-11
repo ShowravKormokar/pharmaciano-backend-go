@@ -1,4 +1,4 @@
-﻿package config
+package config
 
 import (
 	"fmt"
@@ -260,6 +260,7 @@ func applyDefaults(v *viper.Viper) {
 	// Analytics remains unmounted until its source, projection and outbox
 	// contracts are implemented and reconciled.
 	v.SetDefault("features.analytics_read_api", false)
+	v.SetDefault("features.ai_forecasting", false)
 }
 
 func applyAsynqQueueEnvironment(v *viper.Viper) {
@@ -321,6 +322,7 @@ func bindEnvVars(v *viper.Viper) {
 		"encryption.current_key":    "FIELD_ENCRYPTION_KEY",
 
 		"ai.api_key":  "AI_API_KEY",
+		"ai.enabled":  "AI_ENABLED",
 		"ai.base_url": "AI_BASE_URL",
 		"ai.model":    "AI_MODEL",
 
@@ -350,6 +352,7 @@ func bindEnvVars(v *viper.Viper) {
 		"pagination.cursor_signing_key": "CURSOR_SIGNING_KEY",
 
 		"features.analytics_read_api": "FEATURES_ANALYTICS_READ_API",
+		"features.ai_forecasting":     "FEATURES_AI_FORECASTING",
 
 		"telemetry.health.expose_errors": "HEALTH_EXPOSE_ERRORS",
 
@@ -363,4 +366,3 @@ func bindEnvVars(v *viper.Viper) {
 		_ = v.BindEnv(key, env)
 	}
 }
-

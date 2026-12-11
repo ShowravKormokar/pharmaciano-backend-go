@@ -243,6 +243,15 @@ func (c *Config) Validate() error {
 			errs.add("ai.cost_cap_usd_per_day must be ≥ 0")
 		}
 	}
+	if c.Features.AIForecasting && !c.AI.Enabled {
+		errs.add("features.ai_forecasting requires ai.enabled=true")
+	}
+	if c.AI.Enabled && !c.Features.AIForecasting {
+		errs.add("ai.enabled requires features.ai_forecasting=true")
+	}
+	if c.AI.Enabled && c.Features.AIForecasting && !c.Outbox.Enabled {
+		errs.add("AI forecasting requires outbox.enabled=true for durable completion notifications")
+	}
 
 	// Storage
 	if c.Storage.MaxFileSizeMB <= 0 {
