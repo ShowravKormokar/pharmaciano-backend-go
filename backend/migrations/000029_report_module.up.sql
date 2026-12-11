@@ -163,7 +163,7 @@ CREATE INDEX ix_report_job_attempts_job
   ON report_job_attempts (organization_id, job_id, attempt_number);
 
 -- Function to keep updated_at fresh on report_jobs.
-CREATE FUNCTION set_updated_at() RETURNS TRIGGER
+CREATE FUNCTION set_report_jobs_updated_at() RETURNS TRIGGER
 LANGUAGE plpgsql AS $$
 BEGIN
   NEW.updated_at = now();
@@ -173,4 +173,4 @@ END;
 $$;
 
 CREATE TRIGGER tr_report_jobs_upd BEFORE UPDATE ON report_jobs
-  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+  FOR EACH ROW EXECUTE FUNCTION set_report_jobs_updated_at();
