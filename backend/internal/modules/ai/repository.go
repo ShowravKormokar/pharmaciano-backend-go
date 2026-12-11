@@ -1,4 +1,4 @@
-﻿package ai
+package ai
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"backend/internal/platform/db"
+	"backend/internal/platform/outbox"
 )
 
 // ErrNotFound is returned when a requested record does not exist.
@@ -286,6 +287,21 @@ func (r *Repository) SetRunResult(ctx context.Context, run *AIRun) error {
 	return nil
 }
 
+func (r *Repository) SetRunResultWithEvent(ctx context.Context, run *AIRun, eventStore *outbox.Store, event outbox.Event) error {
+	if r == nil || r.db == nil || run == nil || eventStore == nil {
+		return fmt.Errorf("ai: repository, run and outbox are required")
+	}
+	return r.db.WithTx(ctx, func(txCtx context.Context) error {
+		if err := r.SetRunResult(txCtx, run); err != nil {
+			return err
+		}
+		if err := eventStore.Append(txCtx, event); err != nil {
+			return fmt.Errorf("ai: append terminal run event: %w", err)
+		}
+		return nil
+	})
+}
+
 func (r *Repository) ListRuns(ctx context.Context, orgID uuid.UUID, forecastType *ForecastType, status *RunStatus, limit int) ([]AIRun, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("ai: repository not configured")
@@ -464,6 +480,21 @@ func (r *Repository) UpdateRecommendationStatus(ctx context.Context, orgID, id u
 		return ErrConflict
 	}
 	return nil
+}
+
+func (r *Repository) ReviewRecommendation(ctx context.Context, orgID, id uuid.UUID, status RecommendationStatus, version int64, decision *AIReviewDecision) error {
+	if r == nil || r.db == nil || decision == nil {
+		return fmt.Errorf("ai: repository and review decision are required")
+	}
+	return r.db.WithTx(ctx, func(txCtx context.Context) error {
+		if err := r.UpdateRecommendationStatus(txCtx, orgID, id, status, version); err != nil {
+			return err
+		}
+		if err := r.CreateReviewDecision(txCtx, decision); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // --- AIReviewDecision ---
