@@ -59,6 +59,25 @@ func TestOutboxConfigIsDisabledByDefaultAndEnvironmentOverridable(t *testing.T) 
 	}
 }
 
+func TestAIForecastingFeatureIsEnvironmentOverridable(t *testing.T) {
+	t.Setenv("AI_ENABLED", "true")
+	t.Setenv("FEATURES_AI_FORECASTING", "true")
+	settings := viper.New()
+	settings.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	settings.AutomaticEnv()
+	bindEnvVars(settings)
+	applyDefaults(settings)
+
+	var cfg Config
+	if err := settings.Unmarshal(&cfg, decoderOptions...); err != nil {
+		t.Fatalf("unmarshal AI feature config: %v", err)
+	}
+	if !cfg.AI.Enabled || !cfg.Features.AIForecasting {
+		t.Fatalf("AI feature env vars were not applied: ai.enabled=%t features.ai_forecasting=%t",
+			cfg.AI.Enabled, cfg.Features.AIForecasting)
+	}
+}
+
 func TestAsynqQueueWeightsAreEnvironmentOverridable(t *testing.T) {
 	t.Setenv("ASYNQ_QUEUES_DEFAULT", "8")
 	settings := viper.New()
