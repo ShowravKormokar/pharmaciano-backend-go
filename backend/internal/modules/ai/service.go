@@ -3,26 +3,37 @@ package ai
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	errs "backend/internal/errors"
+	"backend/internal/platform/outbox"
 )
 
 // Service wires the AI repository into the forecast/recommendation workflow.
 type Service struct {
-	repo    *Repository
-	log     *zap.Logger
-	now     func() time.Time
+	repo   *Repository
+	outbox *outbox.Store
+	log    *zap.Logger
+	now    func() time.Time
 }
 
 // NewService assembles the AI service.
 func NewService(repo *Repository, log *zap.Logger) *Service {
 	return &Service{repo: repo, log: log, now: time.Now}
+}
+
+// NewServiceWithOutbox assembles the AI service with durable downstream event
+// publication. The provider call remains outside the transaction; only the
+// terminal run update and its event are committed together.
+func NewServiceWithOutbox(repo *Repository, eventStore *outbox.Store, log *zap.Logger) *Service {
+	s := NewService(repo, log)
+	s.outbox = eventStore
+	return s
 }
 
 // CreateRun creates a durable AI run in queued state.
@@ -94,7 +105,9 @@ func (s *Service) ExecuteRun(ctx context.Context, orgID, runID uuid.UUID, provid
 		fin := s.now().UTC()
 		run.FinishedAt = &fin
 		run.UpdatedAt = fin
-		_ = s.repo.SetRunResult(ctx, run)
+		if persistErr := s.persistTerminalRun(ctx, run); persistErr != nil {
+			return fmt.Errorf("ai: persist provider failure: %w", persistErr)
+		}
 		return fmt.Errorf("ai: provider call: %w", err)
 	}
 
@@ -105,14 +118,74 @@ func (s *Service) ExecuteRun(ctx context.Context, orgID, runID uuid.UUID, provid
 	run.Status = RunStatusSucceeded
 	run.FinishedAt = &fin
 	run.UpdatedAt = fin
-	it := int64(usage.InputTokens); run.InputTokens = &it
-	ot := int64(usage.OutputTokens); run.OutputTokens = &ot
+	it := int64(usage.InputTokens)
+	run.InputTokens = &it
+	ot := int64(usage.OutputTokens)
+	run.OutputTokens = &ot
 	run.ActualCostMicros = usage.CostMicros
-	return s.repo.SetRunResult(ctx, run)
+	return s.persistTerminalRun(ctx, run)
+}
+
+func (s *Service) persistTerminalRun(ctx context.Context, run *AIRun) error {
+	if s.outbox == nil || (run.Status != RunStatusSucceeded &&
+		run.Status != RunStatusSucceededFallback && run.Status != RunStatusFailed) {
+		return s.repo.SetRunResult(ctx, run)
+	}
+
+	eventType := "ai.forecast.completed"
+	if run.Status == RunStatusFailed {
+		eventType = "ai.forecast.failed"
+	}
+	payload, err := json.Marshal(struct {
+		RunID         uuid.UUID    `json:"run_id"`
+		RequestedByID uuid.UUID    `json:"requested_by_user_id"`
+		ForecastType  ForecastType `json:"forecast_type"`
+	}{run.ID, run.RequestedBy, run.ForecastType})
+	if err != nil {
+		return fmt.Errorf("ai: encode terminal event: %w", err)
+	}
+	occurredAt := s.now().UTC()
+	var branchID *uuid.UUID
+	if run.RequestedScopeType == ScopeBranch && run.RequestedScopeID != nil {
+		branchID = run.RequestedScopeID
+	}
+	return s.repo.SetRunResultWithEvent(ctx, run, s.outbox, outbox.Event{
+		ID:               uuid.New(),
+		OrganizationID:   run.OrganizationID,
+		BranchID:         branchID,
+		SourceModule:     "ai",
+		AggregateType:    "ai_run",
+		AggregateID:      run.ID,
+		AggregateVersion: maxInt64(run.LeaseGeneration, 1),
+		EventType:        eventType,
+		SchemaVersion:    1,
+		Payload:          payload,
+		OccurredAt:       occurredAt,
+	})
+}
+
+func maxInt64(value, minimum int64) int64 {
+	if value < minimum {
+		return minimum
+	}
+	return value
 }
 
 // ReviewRecommendation records a human review decision.
 func (s *Service) ReviewRecommendation(ctx context.Context, orgID, recID uuid.UUID, reviewerID uuid.UUID, decision ReviewDecisionType, reason string, version int64) error {
+	if orgID == uuid.Nil || recID == uuid.Nil || reviewerID == uuid.Nil {
+		return errs.Validation("organization, recommendation, and reviewer are required")
+	}
+	if !decision.Valid() || version <= 0 {
+		return errs.Validation("a valid decision and positive recommendation version are required")
+	}
+	reason = strings.TrimSpace(reason)
+	if len(reason) > 2000 {
+		return errs.Validation("review reason must be at most 2000 characters")
+	}
+	if decision == ReviewDecisionReject && reason == "" {
+		return errs.Validation("a reason is required when rejecting a recommendation")
+	}
 	rec, err := s.repo.FindRecommendation(ctx, orgID, recID)
 	if err != nil {
 		return err
@@ -128,18 +201,19 @@ func (s *Service) ReviewRecommendation(ctx context.Context, orgID, recID uuid.UU
 	} else if decision == ReviewDecisionDefer {
 		status = RecommendationDeferred
 	}
-	if err := s.repo.UpdateRecommendationStatus(ctx, orgID, recID, status, version); err != nil {
-		return err
+	var reasonPtr *string
+	if reason != "" {
+		reasonPtr = &reason
 	}
-	dec := AIReviewDecision{
-		OrganizationID:       orgID,
-		RecommendationID:     recID,
-		ReviewerID:           reviewerID,
-		Decision:            decision,
-		Reason:              &reason,
+	dec := &AIReviewDecision{
+		OrganizationID:        orgID,
+		RecommendationID:      recID,
+		ReviewerID:            reviewerID,
+		Decision:              decision,
+		Reason:                reasonPtr,
 		RecommendationVersion: version,
 	}
-	return s.repo.CreateReviewDecision(ctx, &dec)
+	return s.repo.ReviewRecommendation(ctx, orgID, recID, status, version, dec)
 }
 
 // GetRecommendation returns a single recommendation.
@@ -195,5 +269,3 @@ func (s *Service) GetFeatureSnapshot(ctx context.Context, id uuid.UUID) (*AIFeat
 func (s *Service) CreateEvaluationRun(ctx context.Context, e *AIEvaluationRun) error {
 	return s.repo.CreateEvaluationRun(ctx, e)
 }
-
-var _ = errors.New
