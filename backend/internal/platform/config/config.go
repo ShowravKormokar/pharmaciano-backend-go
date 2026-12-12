@@ -220,6 +220,21 @@ func applyDefaults(v *viper.Viper) {
 	v.SetDefault("pagination.default_limit", 20)
 	v.SetDefault("pagination.max_limit", 100)
 
+	v.SetDefault("ai.enabled", false)
+	v.SetDefault("ai.provider", "gemini")
+	v.SetDefault("ai.model", "gemini-2.5-flash")
+	v.SetDefault("ai.base_url", "https://generativelanguage.googleapis.com/v1beta")
+	v.SetDefault("ai.timeout", 30*time.Second)
+	v.SetDefault("ai.max_retries", 3)
+	v.SetDefault("ai.retry_base_delay", 500*time.Millisecond)
+	v.SetDefault("ai.max_tokens", 2048)
+	v.SetDefault("ai.temperature", 0.2)
+	v.SetDefault("ai.cost_cap_usd_per_day", 5.0)
+	v.SetDefault("ai.forecast_cache_ttl", 6*time.Hour)
+	v.SetDefault("ai.circuit_breaker.error_threshold", 5)
+	v.SetDefault("ai.circuit_breaker.timeout", time.Minute)
+	v.SetDefault("ai.circuit_breaker.half_open_max", 3)
+
 	v.SetDefault("storage.fsync_on_write", true)
 
 	v.SetDefault("idempotency.ttl", 24*time.Hour)
@@ -321,10 +336,21 @@ func bindEnvVars(v *viper.Viper) {
 		"encryption.current_key_id": "FIELD_ENCRYPTION_KEY_ID",
 		"encryption.current_key":    "FIELD_ENCRYPTION_KEY",
 
-		"ai.api_key":  "AI_API_KEY",
-		"ai.enabled":  "AI_ENABLED",
-		"ai.base_url": "AI_BASE_URL",
-		"ai.model":    "AI_MODEL",
+		"ai.api_key":                         "AI_API_KEY",
+		"ai.enabled":                         "AI_ENABLED",
+		"ai.provider":                        "AI_PROVIDER",
+		"ai.base_url":                        "AI_BASE_URL",
+		"ai.model":                           "AI_MODEL",
+		"ai.timeout":                         "AI_TIMEOUT",
+		"ai.max_retries":                     "AI_MAX_RETRIES",
+		"ai.retry_base_delay":                "AI_RETRY_BASE_DELAY",
+		"ai.max_tokens":                      "AI_MAX_TOKENS",
+		"ai.temperature":                     "AI_TEMPERATURE",
+		"ai.cost_cap_usd_per_day":            "AI_COST_CAP_USD_PER_DAY",
+		"ai.forecast_cache_ttl":              "AI_FORECAST_CACHE_TTL",
+		"ai.circuit_breaker.error_threshold": "AI_CIRCUIT_BREAKER_ERROR_THRESHOLD",
+		"ai.circuit_breaker.timeout":         "AI_CIRCUIT_BREAKER_TIMEOUT",
+		"ai.circuit_breaker.half_open_max":   "AI_CIRCUIT_BREAKER_HALF_OPEN_MAX",
 
 		"super_admin.email":            "SUPER_ADMIN_EMAIL",
 		"super_admin.initial_password": "SUPER_ADMIN_INITIAL_PASSWORD",
