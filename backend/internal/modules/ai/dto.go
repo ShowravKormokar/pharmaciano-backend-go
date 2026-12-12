@@ -20,12 +20,12 @@ var allowedHorizons = []int{7, 14, 30, 60, 90}
 
 // ForecastRequestBase holds common request fields for all forecast types.
 type ForecastRequestBase struct {
-	From       string     `json:"from"        validate:"required"`
-	To         string     `json:"to"          validate:"required"`
-	HorizonDays int       `json:"horizon_days" validate:"required,gt=0"`
-	Scope      ScopeType  `json:"scope"       validate:"required"`
-	BranchID   *uuid.UUID `json:"branch_id"   validate:"omitempty"`
-	MedicineID *uuid.UUID `json:"medicine_id" validate:"omitempty"`
+	From        string     `json:"from"        validate:"required"`
+	To          string     `json:"to"          validate:"required"`
+	HorizonDays int        `json:"horizon_days" validate:"required,gt=0"`
+	Scope       ScopeType  `json:"scope"       validate:"required"`
+	BranchID    *uuid.UUID `json:"branch_id"   validate:"omitempty"`
+	MedicineID  *uuid.UUID `json:"medicine_id" validate:"omitempty"`
 }
 
 func (r *ForecastRequestBase) Validate() error {
@@ -193,12 +193,12 @@ func (q *ListForecastsQuery) Validate() error {
 
 // ListRecommendationsQuery is the query for GET /ai/recommendations.
 type ListRecommendationsQuery struct {
-	Kind     *RecommendationKind     `form:"kind"`
-	Status   *RecommendationStatus   `form:"status"`
-	BranchID *uuid.UUID              `form:"branch_id"`
+	Kind       *RecommendationKind   `form:"kind"`
+	Status     *RecommendationStatus `form:"status"`
+	BranchID   *uuid.UUID            `form:"branch_id"`
 	MedicineID *uuid.UUID            `form:"medicine_id"`
-	Page     int                     `form:"page"`
-	PageSize int                     `form:"page_size"`
+	Page       int                   `form:"page"`
+	PageSize   int                   `form:"page_size"`
 }
 
 func (q *ListRecommendationsQuery) Normalize() {
@@ -220,86 +220,87 @@ func (q *ListRecommendationsQuery) Normalize() {
 
 // QueuedRunResponse is returned when a forecast request is accepted (202).
 type QueuedRunResponse struct {
-	RunID        uuid.UUID  `json:"run_id"`
-	Status       RunStatus  `json:"status"`
+	RunID        uuid.UUID    `json:"run_id"`
+	Status       RunStatus    `json:"status"`
 	ForecastType ForecastType `json:"forecast_type"`
-	CreatedAt    time.Time  `json:"created_at"`
-	StatusURL    string     `json:"status_url"`
+	CreatedAt    time.Time    `json:"created_at"`
+	StatusURL    string       `json:"status_url"`
 }
 
 // RunStatusResponse is returned by GET /ai/runs/{run_id}.
 type RunStatusResponse struct {
-	RunID             uuid.UUID     `json:"run_id"`
-	Status            RunStatus     `json:"status"`
-	ForecastType      ForecastType  `json:"forecast_type"`
-	Progress          int           `json:"progress"` // coarse 0-100
-	AttemptCount      int           `json:"attempt_count"`
-	StartedAt         *time.Time    `json:"started_at,omitempty"`
-	FinishedAt        *time.Time    `json:"finished_at,omitempty"`
-	ErrorCode         *string       `json:"error_code,omitempty"`
-	ErrorMessage      *string       `json:"error_message,omitempty"`
+	RunID               uuid.UUID     `json:"run_id"`
+	Status              RunStatus     `json:"status"`
+	ForecastType        ForecastType  `json:"forecast_type"`
+	CreatedAt           time.Time     `json:"created_at"`
+	Progress            int           `json:"progress"` // coarse 0-100
+	AttemptCount        int           `json:"attempt_count"`
+	StartedAt           *time.Time    `json:"started_at,omitempty"`
+	FinishedAt          *time.Time    `json:"finished_at,omitempty"`
+	ErrorCode           *string       `json:"error_code,omitempty"`
+	ErrorMessage        *string       `json:"error_message,omitempty"`
 	EstimatedCostMicros CostMicrosUSD `json:"estimated_cost_micros"`
 	ActualCostMicros    CostMicrosUSD `json:"actual_cost_micros"`
-	InputTokens       *int64        `json:"input_tokens,omitempty"`
-	OutputTokens      *int64        `json:"output_tokens,omitempty"`
+	InputTokens         *int64        `json:"input_tokens,omitempty"`
+	OutputTokens        *int64        `json:"output_tokens,omitempty"`
 }
 
 // ForecastPointResponse is one forecast output row in a completed result.
 type ForecastPointResponse struct {
-	BranchID        *uuid.UUID  `json:"branch_id,omitempty"`
-	WarehouseID     *uuid.UUID  `json:"warehouse_id,omitempty"`
-	MedicineID      *uuid.UUID  `json:"medicine_id,omitempty"`
-	ForecastDate    string      `json:"forecast_date"`
-	PredictedUnits  string      `json:"predicted_units"` // Decimal as string
-	LowerBound      *string     `json:"lower_bound,omitempty"`
-	UpperBound      *string     `json:"upper_bound,omitempty"`
-	ConfidenceLevel *string     `json:"confidence_level,omitempty"`
+	BranchID         *uuid.UUID `json:"branch_id,omitempty"`
+	WarehouseID      *uuid.UUID `json:"warehouse_id,omitempty"`
+	MedicineID       *uuid.UUID `json:"medicine_id,omitempty"`
+	ForecastDate     string     `json:"forecast_date"`
+	PredictedUnits   string     `json:"predicted_units"` // Decimal as string
+	LowerBound       *string    `json:"lower_bound,omitempty"`
+	UpperBound       *string    `json:"upper_bound,omitempty"`
+	ConfidenceLevel  *string    `json:"confidence_level,omitempty"`
 	ConfidenceMethod *string    `json:"confidence_method,omitempty"`
-	UnitCode        string      `json:"unit_code"`
+	UnitCode         string     `json:"unit_code"`
 	PredictedRevenue *string    `json:"predicted_revenue,omitempty"`
-	CurrencyCode    *string     `json:"currency_code,omitempty"`
+	CurrencyCode     *string    `json:"currency_code,omitempty"`
 }
 
 // FreshnessMetadata discloses projection/forecast freshness.
 type FreshnessMetadata struct {
-	GeneratedAt        time.Time  `json:"generated_at"`
-	DataAsOf           *time.Time `json:"data_as_of,omitempty"`
-	FreshnessLagSeconds *int64    `json:"freshness_lag_seconds,omitempty"`
-	ProjectionVersion  string     `json:"projection_version,omitempty"`
-	SourceStatus       string     `json:"source_status,omitempty"`
-	Timezone           string     `json:"timezone"`
-	Currency           string     `json:"currency,omitempty"`
+	GeneratedAt         time.Time  `json:"generated_at"`
+	DataAsOf            *time.Time `json:"data_as_of,omitempty"`
+	FreshnessLagSeconds *int64     `json:"freshness_lag_seconds,omitempty"`
+	ProjectionVersion   string     `json:"projection_version,omitempty"`
+	SourceStatus        string     `json:"source_status,omitempty"`
+	Timezone            string     `json:"timezone"`
+	Currency            string     `json:"currency,omitempty"`
 }
 
 // ForecastResultResponse is returned by GET /ai/runs/{run_id}/result.
 type ForecastResultResponse struct {
-	RunID               uuid.UUID                `json:"run_id"`
-	Status              RunStatus                `json:"status"`
-	ForecastType        ForecastType             `json:"forecast_type"`
-	Scope               ScopeType                `json:"scope"`
-	BranchID            *uuid.UUID               `json:"branch_id,omitempty"`
-	MedicineID          *uuid.UUID               `json:"medicine_id,omitempty"`
-	PeriodFrom          string                   `json:"period_from"`
-	PeriodTo            string                   `json:"period_to"`
-	HorizonDays         int                      `json:"horizon_days"`
-	ModelName           string                   `json:"model_name"`
-	ModelVersion        string                   `json:"model_version"`
-	ProviderKey         string                   `json:"provider_key"`
+	RunID                uuid.UUID               `json:"run_id"`
+	Status               RunStatus               `json:"status"`
+	ForecastType         ForecastType            `json:"forecast_type"`
+	Scope                ScopeType               `json:"scope"`
+	BranchID             *uuid.UUID              `json:"branch_id,omitempty"`
+	MedicineID           *uuid.UUID              `json:"medicine_id,omitempty"`
+	PeriodFrom           string                  `json:"period_from"`
+	PeriodTo             string                  `json:"period_to"`
+	HorizonDays          int                     `json:"horizon_days"`
+	ModelName            string                  `json:"model_name"`
+	ModelVersion         string                  `json:"model_version"`
+	ProviderKey          string                  `json:"provider_key"`
 	FeatureSchemaVersion string                  `json:"feature_schema_version"`
-	DataCutoffAt        *time.Time               `json:"data_cutoff_at,omitempty"`
-	SourceWatermarks    JSONPayload              `json:"source_watermarks,omitempty"`
-	ForecastPoints      []ForecastPointResponse  `json:"forecast_points"`
-	PredictionInterval  string                   `json:"prediction_interval,omitempty"`
-	ConfidenceMethod    string                   `json:"confidence_method,omitempty"`
-	Warnings            []string                 `json:"warnings,omitempty"`
-	Limitations         []string                 `json:"limitations,omitempty"`
-	GeneratedAt         time.Time                `json:"generated_at"`
-	ExpiresAt           *time.Time               `json:"expires_at,omitempty"`
-	Freshness           FreshnessMetadata        `json:"freshness"`
-	InputTokens         *int64                   `json:"input_tokens,omitempty"`
-	OutputTokens        *int64                   `json:"output_tokens,omitempty"`
-	EstimatedCostMicros CostMicrosUSD            `json:"estimated_cost_micros"`
-	ActualCostMicros    CostMicrosUSD            `json:"actual_cost_micros"`
+	DataCutoffAt         *time.Time              `json:"data_cutoff_at,omitempty"`
+	SourceWatermarks     JSONPayload             `json:"source_watermarks,omitempty"`
+	ForecastPoints       []ForecastPointResponse `json:"forecast_points"`
+	PredictionInterval   string                  `json:"prediction_interval,omitempty"`
+	ConfidenceMethod     string                  `json:"confidence_method,omitempty"`
+	Warnings             []string                `json:"warnings,omitempty"`
+	Limitations          []string                `json:"limitations,omitempty"`
+	GeneratedAt          time.Time               `json:"generated_at"`
+	ExpiresAt            *time.Time              `json:"expires_at,omitempty"`
+	Freshness            FreshnessMetadata       `json:"freshness"`
+	InputTokens          *int64                  `json:"input_tokens,omitempty"`
+	OutputTokens         *int64                  `json:"output_tokens,omitempty"`
+	EstimatedCostMicros  CostMicrosUSD           `json:"estimated_cost_micros"`
+	ActualCostMicros     CostMicrosUSD           `json:"actual_cost_micros"`
 }
 
 // ForecastListItem is one item in the forecast history list.
@@ -353,14 +354,14 @@ type ReviewDecisionResponse struct {
 
 // BudgetResponse is the DTO for GET /ai/budget.
 type BudgetResponse struct {
-	OrganizationID    uuid.UUID     `json:"organization_id"`
-	BudgetPeriod      string        `json:"budget_period"`
-	LimitMicros       CostMicrosUSD `json:"limit_micros"`
-	ReservedMicros    CostMicrosUSD `json:"reserved_micros"`
-	SpentMicros       CostMicrosUSD `json:"spent_micros"`
-	RemainingMicros   CostMicrosUSD `json:"remaining_micros"`
-	Version           int64         `json:"version"`
-	UpdatedAt         time.Time     `json:"updated_at"`
+	OrganizationID  uuid.UUID     `json:"organization_id"`
+	BudgetPeriod    string        `json:"budget_period"`
+	LimitMicros     CostMicrosUSD `json:"limit_micros"`
+	ReservedMicros  CostMicrosUSD `json:"reserved_micros"`
+	SpentMicros     CostMicrosUSD `json:"spent_micros"`
+	RemainingMicros CostMicrosUSD `json:"remaining_micros"`
+	Version         int64         `json:"version"`
+	UpdatedAt       time.Time     `json:"updated_at"`
 }
 
 // ModelDefinitionResponse is the DTO for listing model definitions.
