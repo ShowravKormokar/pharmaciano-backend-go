@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -121,6 +122,18 @@ func (r *Repository) CreateFeatureSnapshot(ctx context.Context, snap *AIFeatureS
 	if r == nil || r.db == nil || snap == nil {
 		return fmt.Errorf("ai: repository not configured")
 	}
+	if err := ValidateSnapshot(*snap); err != nil {
+		return fmt.Errorf("ai: invalid feature snapshot: %w", err)
+	}
+	if !ImmutabilityCheck(*snap) {
+		return fmt.Errorf("ai: feature snapshot checksum does not match its payload")
+	}
+	if len(snap.SourceWatermarks) == 0 {
+		snap.SourceWatermarks = JSONPayload("{}")
+	}
+	if !json.Valid(snap.SourceWatermarks) {
+		return fmt.Errorf("ai: source watermarks must be valid JSON")
+	}
 	q := `INSERT INTO ai_feature_snapshots
 		(id, organization_id, scope_type, scope_id, dataset_name, dataset_version,
 		 feature_schema_version, data_cutoff_at, period_from, period_to, horizon_days,
@@ -145,17 +158,17 @@ func (r *Repository) CreateFeatureSnapshot(ctx context.Context, snap *AIFeatureS
 	return nil
 }
 
-func (r *Repository) FindFeatureSnapshot(ctx context.Context, id uuid.UUID) (*AIFeatureSnapshot, error) {
-	if r == nil || r.db == nil {
+func (r *Repository) FindFeatureSnapshot(ctx context.Context, orgID, id uuid.UUID) (*AIFeatureSnapshot, error) {
+	if r == nil || r.db == nil || orgID == uuid.Nil || id == uuid.Nil {
 		return nil, fmt.Errorf("ai: repository not configured")
 	}
 	q := `SELECT id, organization_id, scope_type, scope_id, dataset_name, dataset_version,
 		feature_schema_version, data_cutoff_at, period_from, period_to, horizon_days,
 		source_watermarks, feature_payload, artifact_key, artifact_version,
 		input_checksum, row_count, created_at, expires_at
-		FROM ai_feature_snapshots WHERE id = $1`
+		FROM ai_feature_snapshots WHERE organization_id = $1 AND id = $2`
 	var s AIFeatureSnapshot
-	err := r.db.ReadFromCtx(ctx).QueryRow(ctx, q, id).Scan(
+	err := r.db.FromCtx(ctx).QueryRow(ctx, q, orgID, id).Scan(
 		&s.ID, &s.OrganizationID, &s.ScopeType, &s.ScopeID, &s.DatasetName,
 		&s.DatasetVersion, &s.FeatureSchemaVersion, &s.DataCutoffAt, &s.PeriodFrom,
 		&s.PeriodTo, &s.HorizonDays, &s.SourceWatermarks, &s.FeaturePayload,
@@ -215,6 +228,34 @@ func (r *Repository) CreateRun(ctx context.Context, run *AIRun) error {
 	return nil
 }
 
+// BeginRun atomically claims a queued run and advances its fencing generation.
+func (r *Repository) BeginRun(ctx context.Context, run *AIRun, owner string, leaseExpiresAt time.Time) error {
+	if r == nil || r.db == nil || run == nil || owner == "" {
+		return fmt.Errorf("ai: repository, run, and lease owner are required")
+	}
+	now := time.Now().UTC()
+	q := `UPDATE ai_runs
+		SET status='running', started_at=$1, updated_at=$1, attempt_count=attempt_count+1,
+		    lease_owner=$2, lease_generation=lease_generation+1, lease_expires_at=$3
+		WHERE organization_id=$4 AND id=$5 AND status='queued'
+		RETURNING attempt_count, lease_generation`
+	err := r.db.FromCtx(ctx).QueryRow(ctx, q, now, owner, leaseExpiresAt.UTC(),
+		run.OrganizationID, run.ID).Scan(&run.AttemptCount, &run.LeaseGeneration)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrConflict
+		}
+		return fmt.Errorf("ai: claim run: %w", err)
+	}
+	run.Status = RunStatusRunning
+	run.StartedAt = &now
+	run.UpdatedAt = now
+	run.LeaseOwner = &owner
+	expires := leaseExpiresAt.UTC()
+	run.LeaseExpiresAt = &expires
+	return nil
+}
+
 func (r *Repository) FindRun(ctx context.Context, orgID, id uuid.UUID) (*AIRun, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("ai: repository not configured")
@@ -229,7 +270,7 @@ func (r *Repository) FindRun(ctx context.Context, orgID, id uuid.UUID) (*AIRun, 
 		error_code, error_message_safe, created_at, updated_at
 		FROM ai_runs WHERE organization_id = $1 AND id = $2`
 	var run AIRun
-	err := r.db.ReadFromCtx(ctx).QueryRow(ctx, q, orgID, id).Scan(
+	err := r.db.FromCtx(ctx).QueryRow(ctx, q, orgID, id).Scan(
 		&run.ID, &run.OrganizationID, &run.RequestedBy, &run.RequestedScopeType, &run.RequestedScopeID,
 		&run.EffectiveScopeSnapshot, &run.ForecastType, &run.PeriodFrom, &run.PeriodTo, &run.HorizonDays,
 		&run.RequestPayload, &run.FeatureSnapshotID, &run.ModelDefinitionID, &run.ModelName,
@@ -245,6 +286,114 @@ func (r *Repository) FindRun(ctx context.Context, orgID, id uuid.UUID) (*AIRun, 
 		return nil, fmt.Errorf("ai: find run: %w", err)
 	}
 	return &run, nil
+}
+
+type QueuedRun struct {
+	OrganizationID uuid.UUID
+	RunID          uuid.UUID
+}
+
+// ListQueuedRunIDs reads the durable queue from the primary database. Claims
+// remain conditional in BeginRun, so multiple workers cannot execute one run.
+func (r *Repository) ListQueuedRunIDs(ctx context.Context, limit int) ([]QueuedRun, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("ai: repository not configured")
+	}
+	if limit < 1 || limit > 100 {
+		return nil, fmt.Errorf("ai: queued run limit must be 1..100")
+	}
+	rows, err := r.db.FromCtx(ctx).Query(ctx, `
+		SELECT organization_id, id
+		FROM ai_runs
+		WHERE status = 'queued'
+		ORDER BY queued_at, id
+		LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("ai: list queued runs: %w", err)
+	}
+	defer rows.Close()
+	var runs []QueuedRun
+	for rows.Next() {
+		var run QueuedRun
+		if err := rows.Scan(&run.OrganizationID, &run.RunID); err != nil {
+			return nil, fmt.Errorf("ai: scan queued run: %w", err)
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
+}
+
+// FailExpiredRunLeases fences abandoned provider work and records a safe
+// terminal failure. A late worker cannot overwrite the failed run.
+func (r *Repository) FailExpiredRunLeases(ctx context.Context, eventStore *outbox.Store) error {
+	if r == nil || r.db == nil {
+		return fmt.Errorf("ai: repository not configured")
+	}
+	type expiredRun struct {
+		organizationID uuid.UUID
+		runID          uuid.UUID
+		requestedBy    uuid.UUID
+		forecastType   ForecastType
+		generation     int64
+		scopeType      ScopeType
+		scopeID        *uuid.UUID
+	}
+	return r.db.WithTx(ctx, func(txCtx context.Context) error {
+		rows, err := r.db.FromCtx(txCtx).Query(txCtx, `
+			UPDATE ai_runs
+			SET status='failed', finished_at=now(), updated_at=now(),
+			    error_code='WORKER_LEASE_EXPIRED',
+			    error_message_safe='worker lease expired; provider outcome may be unknown',
+			    lease_generation=lease_generation+1, lease_owner=NULL, lease_expires_at=NULL
+			WHERE status IN ('running', 'preparing_features', 'validating')
+			  AND lease_expires_at IS NOT NULL AND lease_expires_at <= now()
+			RETURNING organization_id, id, requested_by, forecast_type,
+			          lease_generation, requested_scope_type, requested_scope_id`)
+		if err != nil {
+			return fmt.Errorf("ai: fail expired run leases: %w", err)
+		}
+		var expired []expiredRun
+		for rows.Next() {
+			var run expiredRun
+			if err := rows.Scan(&run.organizationID, &run.runID, &run.requestedBy,
+				&run.forecastType, &run.generation, &run.scopeType, &run.scopeID); err != nil {
+				rows.Close()
+				return fmt.Errorf("ai: scan expired run lease: %w", err)
+			}
+			expired = append(expired, run)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("ai: read expired run leases: %w", err)
+		}
+		rows.Close()
+		if eventStore == nil {
+			return nil
+		}
+		for _, run := range expired {
+			payload, err := json.Marshal(struct {
+				RunID         uuid.UUID    `json:"run_id"`
+				RequestedByID uuid.UUID    `json:"requested_by_user_id"`
+				ForecastType  ForecastType `json:"forecast_type"`
+			}{run.runID, run.requestedBy, run.forecastType})
+			if err != nil {
+				return fmt.Errorf("ai: encode expired run event: %w", err)
+			}
+			var branchID *uuid.UUID
+			if run.scopeType == ScopeBranch {
+				branchID = run.scopeID
+			}
+			if err := eventStore.Append(txCtx, outbox.Event{
+				ID: uuid.New(), OrganizationID: run.organizationID, BranchID: branchID,
+				SourceModule: "ai", AggregateType: "ai_run", AggregateID: run.runID,
+				AggregateVersion: run.generation, EventType: "ai.forecast.failed",
+				SchemaVersion: 1, Payload: payload, OccurredAt: time.Now().UTC(),
+			}); err != nil {
+				return fmt.Errorf("ai: append expired run event: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 func (r *Repository) UpdateRunStatus(ctx context.Context, orgID, id uuid.UUID, status RunStatus, gen int64) error {
@@ -270,8 +419,9 @@ func (r *Repository) SetRunResult(ctx context.Context, run *AIRun) error {
 	}
 	q := `UPDATE ai_runs SET status=$1, model_name=$2, model_version=$3, provider_key=$4,
 		started_at=$5, finished_at=$6, actual_cost_micros=$7, tokens_input=$8,
-		tokens_output=$9, error_code=$10, error_message_safe=$11, updated_at=$12
-		WHERE organization_id=$13 AND id=$14 AND lease_generation=$15`
+		tokens_output=$9, error_code=$10, error_message_safe=$11, updated_at=$12,
+		lease_owner=NULL, lease_expires_at=NULL
+		WHERE organization_id=$13 AND id=$14 AND lease_generation=$15 AND status='running'`
 	now := time.Now().UTC()
 	tag, err := r.db.FromCtx(ctx).Exec(ctx, q,
 		run.Status, run.ModelName, run.ModelVersion, run.ProviderKey,
@@ -288,15 +438,33 @@ func (r *Repository) SetRunResult(ctx context.Context, run *AIRun) error {
 }
 
 func (r *Repository) SetRunResultWithEvent(ctx context.Context, run *AIRun, eventStore *outbox.Store, event outbox.Event) error {
-	if r == nil || r.db == nil || run == nil || eventStore == nil {
-		return fmt.Errorf("ai: repository, run and outbox are required")
+	if eventStore == nil {
+		return fmt.Errorf("ai: outbox store is required")
+	}
+	return r.PersistRunResult(ctx, run, nil, eventStore, event)
+}
+
+// PersistRunResult atomically stores validated forecast points, fences the
+// terminal run update, and appends its event when an outbox is configured.
+func (r *Repository) PersistRunResult(ctx context.Context, run *AIRun, forecasts []AIForecast, eventStore *outbox.Store, event outbox.Event) error {
+	if r == nil || r.db == nil || run == nil {
+		return fmt.Errorf("ai: repository and run are required")
 	}
 	return r.db.WithTx(ctx, func(txCtx context.Context) error {
+		for i := range forecasts {
+			forecasts[i].OrganizationID = run.OrganizationID
+			forecasts[i].RunID = run.ID
+			if err := r.CreateForecast(txCtx, &forecasts[i]); err != nil {
+				return err
+			}
+		}
 		if err := r.SetRunResult(txCtx, run); err != nil {
 			return err
 		}
-		if err := eventStore.Append(txCtx, event); err != nil {
-			return fmt.Errorf("ai: append terminal run event: %w", err)
+		if eventStore != nil && event.EventType != "" {
+			if err := eventStore.Append(txCtx, event); err != nil {
+				return fmt.Errorf("ai: append terminal run event: %w", err)
+			}
 		}
 		return nil
 	})
