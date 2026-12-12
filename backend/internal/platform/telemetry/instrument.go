@@ -98,7 +98,7 @@ func (m *Metrics) TraceAICall(ctx context.Context, provider, endpoint string, fn
 // RecordAITokens / RecordAICost are separate from TraceAICall because token
 // counts and cost are usually only known after a successful response body
 // is parsed, i.e. after fn() already returned.
-func (m *Metrics) RecordAITokens(provider, endpoint, direction string, count int) {
+func (m *Metrics) RecordAITokens(provider, endpoint, direction string, count int64) {
 	m.AITokensUsed.WithLabelValues(provider, endpoint, direction).Add(float64(count))
 }
 func (m *Metrics) RecordAICost(provider, endpoint string, usd float64) {
