@@ -2,12 +2,12 @@ package ai
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"encoding/hex"
-	"fmt"
+	"encoding/json"
 	"errors"
-	"strings"
+	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -37,10 +37,10 @@ func (v PromptTemplateVersion) Valid() bool {
 
 // PromptTemplate is a server-owned, versioned prompt template definition.
 type PromptTemplate struct {
-	Version     PromptTemplateVersion
-	Capability  ForecastType
-	SystemPrompt string
-	UserPrompt  string // Go text/template-style with {{.Field}} placeholders
+	Version         PromptTemplateVersion
+	Capability      ForecastType
+	SystemPrompt    string
+	UserPrompt      string // Go text/template-style with {{.Field}} placeholders
 	MaxInputTokens  int
 	MaxOutputTokens int
 }
@@ -59,8 +59,8 @@ func NewPromptRegistry() *PromptRegistry {
 
 func (r *PromptRegistry) registerBuiltins() {
 	r.templates[PromptTemplateDemandV1] = PromptTemplate{
-		Version:     PromptTemplateDemandV1,
-		Capability:  ForecastTypeDemand,
+		Version:    PromptTemplateDemandV1,
+		Capability: ForecastTypeDemand,
 		SystemPrompt: "You are a demand forecasting assistant for a pharmacy. " +
 			"You analyze historical sales data and produce structured demand forecasts. " +
 			"You must not invent data, make clinical recommendations, or execute actions. " +
@@ -83,6 +83,8 @@ Produce a JSON array of forecast points. Each point must have:
 - lower_bound (numeric string, >= 0, <= predicted_units)
 - upper_bound (numeric string, >= predicted_units)
 - confidence_method (string)
+- confidence_level (optional numeric string from 0 to 1)
+- unit_code (string from the feature data, never inferred)
 
 Do not include any explanation outside the JSON array.`,
 		MaxInputTokens:  4000,
@@ -90,8 +92,8 @@ Do not include any explanation outside the JSON array.`,
 	}
 
 	r.templates[PromptTemplateRestockV1] = PromptTemplate{
-		Version:     PromptTemplateRestockV1,
-		Capability:  ForecastTypeRestock,
+		Version:    PromptTemplateRestockV1,
+		Capability: ForecastTypeRestock,
 		SystemPrompt: "You are a restock planning assistant for a pharmacy. " +
 			"You analyze inventory positions and demand forecasts to suggest reorder quantities. " +
 			"You must not execute purchases or modify stock. Respond only with valid JSON.",
@@ -121,8 +123,8 @@ Do not include any explanation outside the JSON array.`,
 	}
 
 	r.templates[PromptTemplateBusinessV1] = PromptTemplate{
-		Version:     PromptTemplateBusinessV1,
-		Capability:  ForecastTypeBusinessSummary,
+		Version:    PromptTemplateBusinessV1,
+		Capability: ForecastTypeBusinessSummary,
 		SystemPrompt: "You are a business analytics assistant for a pharmacy. " +
 			"You summarize approved aggregate metrics. You must not calculate " +
 			"official profit or account balances. Respond only with valid JSON.",
@@ -149,8 +151,8 @@ Do not include any explanation outside the JSON object.`,
 	}
 
 	r.templates[PromptTemplateProductMixV1] = PromptTemplate{
-		Version:     PromptTemplateProductMixV1,
-		Capability:  ForecastTypeProductMix,
+		Version:    PromptTemplateProductMixV1,
+		Capability: ForecastTypeProductMix,
 		SystemPrompt: "You are a product mix analysis assistant for a pharmacy. " +
 			"You analyze sales patterns to suggest product mix adjustments. " +
 			"Respond only with valid JSON.",
@@ -466,5 +468,3 @@ func CheckPromptInjection(text string) InjectionCheckResult {
 
 	return result
 }
-
-
