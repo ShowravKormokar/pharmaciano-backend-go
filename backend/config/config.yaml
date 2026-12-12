@@ -194,6 +194,8 @@ logging:
     - token
     - refresh_token
     - authorization
+    - api_key
+    - ai_api_key
     - salary_encrypted
     - nid_number_encrypted
 
@@ -232,10 +234,12 @@ pagination:
 
 ai:
   enabled: false
-  provider: openai
-  model: gpt-4o-mini
-  base_url: https://api.openai.com/v1
+  provider: gemini
+  model: gemini-2.5-flash
+  base_url: https://generativelanguage.googleapis.com/v1beta
   timeout: 30s
+  max_retries: 3
+  retry_base_delay: 500ms
   max_tokens: 2048
   temperature: 0.2
   cost_cap_usd_per_day: 5
