@@ -16,6 +16,7 @@ import (
 	"backend/internal/common/constants"
 	"backend/internal/jobs"
 	"backend/internal/jobs/handlers"
+	"backend/internal/modules/ai"
 	"backend/internal/modules/notification"
 	"backend/internal/modules/report"
 	reportports "backend/internal/modules/report/ports"
@@ -59,11 +60,52 @@ func run() error {
 	)
 	health.Register("postgres", func(ctx context.Context) error { return database.Ping(ctx) })
 
+	var aiWorkerDone chan struct{}
+	if cfg.AI.Enabled && cfg.Features.AIForecasting {
+		provider, err := ai.NewProvider(ai.ProviderConfig{
+			ProviderKey:    cfg.AI.Provider,
+			BaseURL:        cfg.AI.BaseURL,
+			APIKey:         cfg.AI.APIKey,
+			ModelName:      cfg.AI.Model,
+			Timeout:        cfg.AI.Timeout,
+			MaxRetries:     cfg.AI.MaxRetries,
+			RetryBaseDelay: cfg.AI.RetryBaseDelay,
+			CircuitBreaker: ai.NewCircuitBreaker(ai.CircuitBreakerConfig{
+				ErrorThreshold: cfg.AI.CircuitBreaker.ErrorThreshold,
+				Timeout:        cfg.AI.CircuitBreaker.Timeout,
+				HalfOpenMax:    cfg.AI.CircuitBreaker.HalfOpenMax,
+			}),
+		})
+		if err != nil {
+			return fmt.Errorf("AI provider init: %w", err)
+		}
+		aiOutbox, err := outbox.NewStore(database, cfg.Outbox.MaxPayloadBytes)
+		if err != nil {
+			return fmt.Errorf("AI outbox store init: %w", err)
+		}
+		aiService := ai.NewServiceWithOutboxAndMetrics(ai.NewRepository(database), aiOutbox, loggr, metrics)
+		aiWorkerDone = make(chan struct{})
+		go func() {
+			defer close(aiWorkerDone)
+			if err := ai.RunWorker(ctx, aiService, provider, time.Second, loggr); err != nil &&
+				!errors.Is(err, context.Canceled) {
+				loggr.Error("AI forecast worker stopped", zap.Error(err))
+			}
+		}()
+		loggr.Info("AI forecast worker started",
+			zap.String("provider", provider.ProviderKey()),
+			zap.String("model", cfg.AI.Model),
+		)
+	}
+
 	var jobClient *jobs.Client
 	var jobServer *jobs.Server
 	var dispatcherDone chan struct{}
 	defer func() {
 		stop()
+		if aiWorkerDone != nil {
+			<-aiWorkerDone
+		}
 		if dispatcherDone != nil {
 			<-dispatcherDone
 		}
