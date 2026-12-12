@@ -1,4 +1,4 @@
-﻿package ai
+package ai
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -19,23 +20,23 @@ import (
 
 // ForecastInput is the typed, bounded input sent to a provider.
 type ForecastInput struct {
-	ModelName       string          `json:"model_name"`
-	ModelVersion    string          `json:"model_version"`
-	ProviderKey     string          `json:"provider_key"`
-	SystemPrompt    string          `json:"system_prompt"`
-	UserPrompt      string          `json:"user_prompt"`
-	MaxOutputTokens int             `json:"max_output_tokens"`
-	Temperature     float64         `json:"temperature"`
-	Metadata        map[string]any  `json:"metadata,omitempty"`
+	ModelName       string         `json:"model_name"`
+	ModelVersion    string         `json:"model_version"`
+	ProviderKey     string         `json:"provider_key"`
+	SystemPrompt    string         `json:"system_prompt"`
+	UserPrompt      string         `json:"user_prompt"`
+	MaxOutputTokens int            `json:"max_output_tokens"`
+	Temperature     float64        `json:"temperature"`
+	Metadata        map[string]any `json:"metadata,omitempty"`
 }
 
 // ForecastOutput is the typed, validated output from a provider.
 type ForecastOutput struct {
-	Content         string          `json:"content"`
-	InputTokens     int64           `json:"input_tokens"`
-	OutputTokens    int64           `json:"output_tokens"`
-	ProviderRequestID string        `json:"provider_request_id,omitempty"`
-	FinishReason    string          `json:"finish_reason,omitempty"`
+	Content           string `json:"content"`
+	InputTokens       int64  `json:"input_tokens"`
+	OutputTokens      int64  `json:"output_tokens"`
+	ProviderRequestID string `json:"provider_request_id,omitempty"`
+	FinishReason      string `json:"finish_reason,omitempty"`
 }
 
 // ProviderUsage holds cost and token usage from a provider call.
@@ -64,12 +65,12 @@ const (
 
 // ProviderError wraps a provider failure with classification.
 type ProviderError struct {
-	Class       ProviderErrorClass
-	Message     string // safe, redacted message
-	StatusCode  int
-	Retryable   bool
-	RetryAfter  time.Duration
-	Cause       error
+	Class      ProviderErrorClass
+	Message    string // safe, redacted message
+	StatusCode int
+	Retryable  bool
+	RetryAfter time.Duration
+	Cause      error
 }
 
 func (e *ProviderError) Error() string {
@@ -102,12 +103,13 @@ type ForecastProvider interface {
 
 // HTTPProviderConfig configures an HTTP-based provider client.
 type HTTPProviderConfig struct {
-	BaseURL         string
-	APIKey          string
-	Timeout         time.Duration
-	MaxRetries      int
-	RetryBaseDelay  time.Duration
-	CircuitBreaker  *CircuitBreaker
+	ProviderKey        string
+	BaseURL            string
+	APIKey             string
+	Timeout            time.Duration
+	MaxRetries         int
+	RetryBaseDelay     time.Duration
+	CircuitBreaker     *CircuitBreaker
 	CostPerInputToken  CostMicrosUSD // micros per input token
 	CostPerOutputToken CostMicrosUSD // micros per output token
 }
@@ -139,21 +141,30 @@ func NewHTTPProvider(cfg HTTPProviderConfig) *HTTPProvider {
 	}
 	return &HTTPProvider{
 		cfg: HTTPProviderConfig{
-			BaseURL:           cfg.BaseURL,
-			APIKey:            cfg.APIKey,
-			Timeout:           timeout,
-			MaxRetries:        maxRetries,
-			RetryBaseDelay:    retryDelay,
+			ProviderKey:        cfg.ProviderKey,
+			BaseURL:            cfg.BaseURL,
+			APIKey:             cfg.APIKey,
+			Timeout:            timeout,
+			MaxRetries:         maxRetries,
+			RetryBaseDelay:     retryDelay,
 			CostPerInputToken:  cfg.CostPerInputToken,
 			CostPerOutputToken: cfg.CostPerOutputToken,
 		},
-		client: &http.Client{Timeout: timeout},
-		cb:     cb,
+		client: &http.Client{
+			Timeout: timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		cb: cb,
 	}
 }
 
 func (p *HTTPProvider) ProviderKey() string {
-	return p.cfg.BaseURL
+	if p.cfg.ProviderKey != "" {
+		return p.cfg.ProviderKey
+	}
+	return "openai-compatible"
 }
 
 // Forecast sends a forecast request to the provider with retry and circuit
@@ -245,7 +256,11 @@ func (p *HTTPProvider) doRequest(ctx context.Context, input ForecastInput) (Fore
 		}
 	}
 
-	reqURL := strings.TrimRight(p.cfg.BaseURL, "/") + "/v1/chat/completions"
+	reqURL := strings.TrimRight(p.cfg.BaseURL, "/")
+	if !strings.HasSuffix(reqURL, "/v1") {
+		reqURL += "/v1"
+	}
+	reqURL += "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return ForecastOutput{}, ProviderUsage{}, &ProviderError{
@@ -281,13 +296,18 @@ func (p *HTTPProvider) doRequest(ctx context.Context, input ForecastInput) (Fore
 	defer resp.Body.Close()
 
 	// Read response body with size limit (1 MiB).
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {
 		return ForecastOutput{}, ProviderUsage{}, &ProviderError{
 			Class:     ProviderErrorNetwork,
 			Message:   "failed to read response body",
 			Retryable: true,
 			Cause:     err,
+		}
+	}
+	if len(respBody) > 1<<20 {
+		return ForecastOutput{}, ProviderUsage{}, &ProviderError{
+			Class: ProviderErrorParse, Message: "provider response exceeds size limit",
 		}
 	}
 
@@ -327,11 +347,16 @@ func (p *HTTPProvider) doRequest(ctx context.Context, input ForecastInput) (Fore
 			Retryable: false,
 		}
 	}
+	if apiResp.Usage.PromptTokens < 0 || apiResp.Usage.CompletionTokens < 0 {
+		return ForecastOutput{}, ProviderUsage{}, &ProviderError{
+			Class: ProviderErrorParse, Message: "provider returned invalid token usage",
+		}
+	}
 
 	out := ForecastOutput{
 		Content:           apiResp.Choices[0].Message.Content,
-		InputTokens:        apiResp.Usage.PromptTokens,
-		OutputTokens:       apiResp.Usage.CompletionTokens,
+		InputTokens:       apiResp.Usage.PromptTokens,
+		OutputTokens:      apiResp.Usage.CompletionTokens,
 		ProviderRequestID: apiResp.ID,
 		FinishReason:      apiResp.Choices[0].FinishReason,
 	}
@@ -382,7 +407,6 @@ func classifyHTTPError(status int, body []byte, headers http.Header) *ProviderEr
 
 	// Redact body: only include safe error info, never credentials or raw payloads.
 	pe.Message = redactProviderMessage(pe.Message, body)
-
 	return pe
 }
 
@@ -404,8 +428,7 @@ func parseRetryAfter(val string) (time.Duration, error) {
 }
 
 func parseSeconds(s string) (int, error) {
-	var n int
-	_, err := fmt.Sscanf(strings.TrimSpace(s), "%d", &n)
+	n, err := strconv.Atoi(strings.TrimSpace(s))
 	if err != nil || n < 0 {
 		return 0, errors.New("invalid")
 	}
@@ -414,27 +437,9 @@ func parseSeconds(s string) (int, error) {
 
 // redactProviderMessage ensures no sensitive data leaks from provider error bodies.
 func redactProviderMessage(base string, body []byte) string {
-	// Only include a truncated, sanitized snippet if it looks like a safe error.
-	if len(body) == 0 {
-		return base
-	}
-	// Try to extract a safe error message from JSON.
-	var errResp struct {
-		Error struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(body, &errResp) == nil && errResp.Error.Message != "" {
-		msg := errResp.Error.Message
-		// Truncate to 200 chars.
-		if len(msg) > 200 {
-			msg = msg[:200] + "..."
-		}
-		// Redact any potential secrets (basic heuristic).
-		msg = redactSecrets(msg)
-		return base + ": " + msg
-	}
+	// Provider error bodies can contain request data, credentials, or tenant
+	// information. Preserve only our safe classification message.
+	_ = body
 	return base
 }
 
@@ -467,6 +472,7 @@ type ProviderConfig struct {
 	ModelName          string
 	Timeout            time.Duration
 	MaxRetries         int
+	RetryBaseDelay     time.Duration
 	CircuitBreaker     *CircuitBreaker
 	CostPerInputToken  CostMicrosUSD
 	CostPerOutputToken CostMicrosUSD
@@ -475,17 +481,38 @@ type ProviderConfig struct {
 // NewProvider creates a ForecastProvider from configuration.
 // Returns nil if the provider is not supported.
 func NewProvider(cfg ProviderConfig) (ForecastProvider, error) {
+	cfg.ProviderKey = strings.ToLower(strings.TrimSpace(cfg.ProviderKey))
+	if strings.TrimSpace(cfg.APIKey) == "" {
+		return nil, errors.New("provider API key is required")
+	}
+	if err := validateProviderURL(cfg.BaseURL); err != nil {
+		return nil, err
+	}
 	switch cfg.ProviderKey {
 	case "openai", "openai-compatible", "":
 		return NewHTTPProvider(HTTPProviderConfig{
+			ProviderKey:        cfg.ProviderKey,
 			BaseURL:            cfg.BaseURL,
 			APIKey:             cfg.APIKey,
 			Timeout:            cfg.Timeout,
 			MaxRetries:         cfg.MaxRetries,
+			RetryBaseDelay:     cfg.RetryBaseDelay,
 			CircuitBreaker:     cfg.CircuitBreaker,
 			CostPerInputToken:  cfg.CostPerInputToken,
 			CostPerOutputToken: cfg.CostPerOutputToken,
 		}), nil
+	case "gemini":
+		return NewGeminiProvider(HTTPProviderConfig{
+			ProviderKey:        cfg.ProviderKey,
+			BaseURL:            cfg.BaseURL,
+			APIKey:             cfg.APIKey,
+			Timeout:            cfg.Timeout,
+			MaxRetries:         cfg.MaxRetries,
+			RetryBaseDelay:     cfg.RetryBaseDelay,
+			CircuitBreaker:     cfg.CircuitBreaker,
+			CostPerInputToken:  cfg.CostPerInputToken,
+			CostPerOutputToken: cfg.CostPerOutputToken,
+		})
 	default:
 		return nil, fmt.Errorf("unsupported provider: %s", cfg.ProviderKey)
 	}
@@ -497,7 +524,11 @@ func NewProvider(cfg ProviderConfig) (ForecastProvider, error) {
 
 // HealthCheck verifies provider connectivity with a minimal request.
 func (p *HTTPProvider) HealthCheck(ctx context.Context) error {
-	reqURL := strings.TrimRight(p.cfg.BaseURL, "/") + "/v1/models"
+	reqURL := strings.TrimRight(p.cfg.BaseURL, "/")
+	if !strings.HasSuffix(reqURL, "/v1") {
+		reqURL += "/v1"
+	}
+	reqURL += "/models"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return &ProviderError{
@@ -548,6 +579,9 @@ func validateProviderURL(raw string) error {
 	}
 	if u.Host == "" {
 		return errors.New("provider URL must have a host")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("provider URL must not contain credentials, query parameters, or a fragment")
 	}
 	return nil
 }
