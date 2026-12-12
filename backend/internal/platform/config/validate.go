@@ -236,11 +236,44 @@ func (c *Config) Validate() error {
 
 	// AI
 	if c.AI.Enabled {
-		if c.AI.APIKey == "" {
+		if strings.TrimSpace(c.AI.APIKey) == "" {
 			errs.add("ai.api_key is required when ai.enabled=true")
 		}
-		if c.AI.CostCapUSDPerDay < 0 {
-			errs.add("ai.cost_cap_usd_per_day must be ≥ 0")
+		if !oneOf(strings.ToLower(strings.TrimSpace(c.AI.Provider)), "gemini", "openai", "openai-compatible") {
+			errs.add("ai.provider must be gemini, openai, or openai-compatible")
+		}
+		if strings.TrimSpace(c.AI.Model) == "" {
+			errs.add("ai.model is required when ai.enabled=true")
+		}
+		if c.AI.Timeout <= 0 || c.AI.Timeout > 2*time.Minute {
+			errs.add("ai.timeout must be > 0 and ≤ 2m")
+		}
+		if c.AI.MaxRetries < 1 || c.AI.MaxRetries > 5 {
+			errs.add("ai.max_retries must be 1..5")
+		}
+		if c.AI.RetryBaseDelay < 0 || c.AI.RetryBaseDelay > 10*time.Second {
+			errs.add("ai.retry_base_delay must be 0..10s")
+		}
+		if c.AI.MaxTokens < 1 || c.AI.MaxTokens > 8192 {
+			errs.add("ai.max_tokens must be 1..8192")
+		}
+		if c.AI.Temperature < 0 || c.AI.Temperature > 2 {
+			errs.add("ai.temperature must be 0..2")
+		}
+		if c.AI.CostCapUSDPerDay <= 0 {
+			errs.add("ai.cost_cap_usd_per_day must be > 0 when ai.enabled=true")
+		}
+		if _, err := url.ParseRequestURI(c.AI.BaseURL); err != nil {
+			errs.add("ai.base_url must be a valid provider URL")
+		} else if u, _ := url.Parse(c.AI.BaseURL); u == nil || u.Host == "" ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+			(u.Scheme != "https" && !(u.Scheme == "http" && !c.IsProd())) {
+			errs.add("ai.base_url must be a trusted HTTPS URL (HTTP is allowed only outside production)")
+		}
+		if c.AI.CircuitBreaker.ErrorThreshold < 1 ||
+			c.AI.CircuitBreaker.Timeout <= 0 ||
+			c.AI.CircuitBreaker.HalfOpenMax < 1 {
+			errs.add("ai.circuit_breaker thresholds and timeout must be positive")
 		}
 	}
 	if c.Features.AIForecasting && !c.AI.Enabled {
