@@ -78,6 +78,35 @@ func TestAIForecastingFeatureIsEnvironmentOverridable(t *testing.T) {
 	}
 }
 
+func TestAIProviderEnvironmentIsFullyBound(t *testing.T) {
+	t.Setenv("AI_PROVIDER", "gemini")
+	t.Setenv("AI_MODEL", "gemini-test")
+	t.Setenv("AI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta")
+	t.Setenv("AI_TIMEOUT", "45s")
+	t.Setenv("AI_MAX_RETRIES", "2")
+	t.Setenv("AI_MAX_TOKENS", "1536")
+	t.Setenv("AI_TEMPERATURE", "0.4")
+	t.Setenv("AI_CIRCUIT_BREAKER_HALF_OPEN_MAX", "2")
+
+	settings := viper.New()
+	settings.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	settings.AutomaticEnv()
+	bindEnvVars(settings)
+	applyDefaults(settings)
+
+	var cfg Config
+	if err := settings.Unmarshal(&cfg, decoderOptions...); err != nil {
+		t.Fatalf("unmarshal AI provider config: %v", err)
+	}
+	if cfg.AI.Provider != "gemini" || cfg.AI.Model != "gemini-test" ||
+		cfg.AI.BaseURL != "https://generativelanguage.googleapis.com/v1beta" ||
+		cfg.AI.Timeout.String() != "45s" || cfg.AI.MaxRetries != 2 ||
+		cfg.AI.MaxTokens != 1536 || cfg.AI.Temperature != 0.4 ||
+		cfg.AI.CircuitBreaker.HalfOpenMax != 2 {
+		t.Fatalf("AI config environment values were not applied: %+v", cfg.AI)
+	}
+}
+
 func TestAsynqQueueWeightsAreEnvironmentOverridable(t *testing.T) {
 	t.Setenv("ASYNQ_QUEUES_DEFAULT", "8")
 	settings := viper.New()
