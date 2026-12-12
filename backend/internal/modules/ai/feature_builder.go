@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
- )
+)
+
 // -----------------------------------------------------------------------------
 // Feature snapshot builder
 // -----------------------------------------------------------------------------
@@ -32,8 +34,8 @@ func NewFeatureSnapshotBuilder(now func() time.Time) *FeatureSnapshotBuilder {
 
 // DatasetRef identifies a versioned, tenant-scoped Analytics dataset.
 type DatasetRef struct {
-	Name     string `json:"name"`
-	Version  string `json:"version"`
+	Name      string `json:"name"`
+	Version   string `json:"version"`
 	Watermark string `json:"watermark,omitempty"`
 }
 
@@ -43,7 +45,7 @@ type FeatureBuildInput struct {
 	ScopeType        ScopeType
 	ScopeID          *uuid.UUID
 	Datasets         []DatasetRef
-	FeatureSchemaVer  string
+	FeatureSchemaVer string
 	PeriodFrom       time.Time
 	PeriodTo         time.Time
 	HorizonDays      int
@@ -55,12 +57,12 @@ type FeatureBuildInput struct {
 // FeatureRow is one normalized, tenant-scoped data point consumed by the
 // feature builder. Source modules provide these through typed read ports.
 type FeatureRow struct {
-	BranchID    *uuid.UUID             `json:"branch_id,omitempty"`
-	WarehouseID *uuid.UUID             `json:"warehouse_id,omitempty"`
-	MedicineID  *uuid.UUID             `json:"medicine_id,omitempty"`
-	Date        time.Time              `json:"date"`
-	Metrics     map[string]any         `json:"metrics"`
-	Metadata    map[string]string      `json:"metadata,omitempty"`
+	BranchID    *uuid.UUID        `json:"branch_id,omitempty"`
+	WarehouseID *uuid.UUID        `json:"warehouse_id,omitempty"`
+	MedicineID  *uuid.UUID        `json:"medicine_id,omitempty"`
+	Date        time.Time         `json:"date"`
+	Metrics     map[string]any    `json:"metrics"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
 // FeatureSnapshotOutput is the result of a build operation.
@@ -80,6 +82,13 @@ func (b *FeatureSnapshotBuilder) Build(input FeatureBuildInput) (FeatureSnapshot
 	if !input.ScopeType.Valid() {
 		return FeatureSnapshotOutput{}, errors.New("invalid scope type")
 	}
+	if input.ScopeType == ScopeOrganization {
+		if input.ScopeID != nil {
+			return FeatureSnapshotOutput{}, errors.New("organization scope must not include a scope ID")
+		}
+	} else if input.ScopeID == nil || *input.ScopeID == uuid.Nil {
+		return FeatureSnapshotOutput{}, errors.New("scope ID is required for a scoped snapshot")
+	}
 	if input.FeatureSchemaVer == "" {
 		return FeatureSnapshotOutput{}, errors.New("feature schema version is required")
 	}
@@ -92,52 +101,66 @@ func (b *FeatureSnapshotBuilder) Build(input FeatureBuildInput) (FeatureSnapshot
 	if input.HorizonDays <= 0 {
 		return FeatureSnapshotOutput{}, errors.New("horizon_days must be positive")
 	}
+	now := b.now().UTC()
 	if input.DataCutoffAt.IsZero() {
-		input.DataCutoffAt = b.now()
+		input.DataCutoffAt = now
 	}
-	if input.DataCutoffAt.After(b.now()) {
+	if input.DataCutoffAt.After(now) {
 		return FeatureSnapshotOutput{}, errors.New("data_cutoff_at must not be in the future")
 	}
 	if len(input.Datasets) == 0 {
 		return FeatureSnapshotOutput{}, errors.New("at least one dataset is required")
 	}
+	for _, dataset := range input.Datasets {
+		if strings.TrimSpace(dataset.Name) == "" || strings.TrimSpace(dataset.Version) == "" {
+			return FeatureSnapshotOutput{}, errors.New("dataset name and version are required")
+		}
+	}
 
-	// Normalize and sort rows deterministically for checksum stability.
-	normalized := make([]FeatureRow, len(input.Rows))
-	copy(normalized, input.Rows)
-	sort.Slice(normalized, func(i, j int) bool {
-		if !normalized[i].Date.Equal(normalized[j].Date) {
-			return normalized[i].Date.Before(normalized[j].Date)
+	type sortableRow struct {
+		row FeatureRow
+		key string
+	}
+	sortable := make([]sortableRow, 0, len(input.Rows))
+	for _, row := range input.Rows {
+		if row.Date.IsZero() {
+			return FeatureSnapshotOutput{}, errors.New("feature row date is required")
 		}
-		// Tie-break by branch, warehouse, medicine for determinism.
-		if normalized[i].BranchID != nil && normalized[j].BranchID != nil {
-			if cmp := normalized[i].BranchID.String(); cmp != normalized[j].BranchID.String() {
-				return cmp < normalized[j].BranchID.String()
-			}
+		if !rowMatchesScope(row, input.ScopeType, input.ScopeID) {
+			return FeatureSnapshotOutput{}, errors.New("feature row is outside the requested scope")
 		}
-		if normalized[i].MedicineID != nil && normalized[j].MedicineID != nil {
-			if cmp := normalized[i].MedicineID.String(); cmp != normalized[j].MedicineID.String() {
-				return cmp < normalized[j].MedicineID.String()
-			}
+		key, err := json.Marshal(row)
+		if err != nil {
+			return FeatureSnapshotOutput{}, fmt.Errorf("marshal feature row for sorting: %w", err)
 		}
-		return false
+		sortable = append(sortable, sortableRow{row: row, key: row.Date.UTC().Format(time.RFC3339Nano) + string(key)})
+	}
+	sort.Slice(sortable, func(i, j int) bool {
+		return sortable[i].key < sortable[j].key
 	})
+	normalized := make([]FeatureRow, len(sortable))
+	for i := range sortable {
+		normalized[i] = sortable[i].row
+	}
 
 	// Build the feature payload with deterministic key ordering.
 	payload := map[string]any{
-		"datasets":   input.Datasets,
-		"scope":      map[string]any{"type": input.ScopeType, "id": input.ScopeID},
-		"period":     map[string]any{"from": input.PeriodFrom.UTC().Format(time.RFC3339), "to": input.PeriodTo.UTC().Format(time.RFC3339)},
-		"horizon":    input.HorizonDays,
-		"cutoff":     input.DataCutoffAt.UTC().Format(time.RFC3339),
-		"row_count":  len(normalized),
-		"rows":       normalized,
-		"params":     input.Params,
+		"datasets":  input.Datasets,
+		"scope":     map[string]any{"type": input.ScopeType, "id": input.ScopeID},
+		"period":    map[string]any{"from": input.PeriodFrom.UTC().Format(time.RFC3339), "to": input.PeriodTo.UTC().Format(time.RFC3339)},
+		"horizon":   input.HorizonDays,
+		"cutoff":    input.DataCutoffAt.UTC().Format(time.RFC3339),
+		"row_count": len(normalized),
+		"rows":      normalized,
+		"params":    input.Params,
 	}
 
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		return FeatureSnapshotOutput{}, fmt.Errorf("marshal feature payload: %w", err)
+	}
+	if len(payloadBytes) > maxPromptPayloadBytes {
+		return FeatureSnapshotOutput{}, fmt.Errorf("feature payload exceeds %d bytes", maxPromptPayloadBytes)
 	}
 
 	checksum := sha256.Sum256(payloadBytes)
@@ -151,7 +174,6 @@ func (b *FeatureSnapshotBuilder) Build(input FeatureBuildInput) (FeatureSnapshot
 	}
 	watermarkJSON, _ := json.Marshal(watermarks)
 
-	now := b.now()
 	snapshot := AIFeatureSnapshot{
 		ID:                   newUUID(),
 		OrganizationID:       input.OrganizationID,
@@ -178,6 +200,25 @@ func (b *FeatureSnapshotBuilder) Build(input FeatureBuildInput) (FeatureSnapshot
 	}, nil
 }
 
+func rowMatchesScope(row FeatureRow, scope ScopeType, id *uuid.UUID) bool {
+	if scope == ScopeOrganization {
+		return true
+	}
+	if id == nil {
+		return false
+	}
+	switch scope {
+	case ScopeBranch:
+		return row.BranchID != nil && *row.BranchID == *id
+	case ScopeWarehouse:
+		return row.WarehouseID != nil && *row.WarehouseID == *id
+	case ScopeMedicine:
+		return row.MedicineID != nil && *row.MedicineID == *id
+	default:
+		return false
+	}
+}
+
 // ValidateSnapshot checks that a feature snapshot is internally consistent.
 func ValidateSnapshot(s AIFeatureSnapshot) error {
 	if s.OrganizationID == (uuid.UUID{}) {
@@ -185,6 +226,13 @@ func ValidateSnapshot(s AIFeatureSnapshot) error {
 	}
 	if !s.ScopeType.Valid() {
 		return errors.New("invalid scope type")
+	}
+	if s.ScopeType == ScopeOrganization {
+		if s.ScopeID != nil {
+			return errors.New("organization scope must not include a scope ID")
+		}
+	} else if s.ScopeID == nil || *s.ScopeID == uuid.Nil {
+		return errors.New("scope ID is required for a scoped snapshot")
 	}
 	if s.DatasetName == "" {
 		return errors.New("dataset name is required")
@@ -209,6 +257,9 @@ func ValidateSnapshot(s AIFeatureSnapshot) error {
 	}
 	if s.HorizonDays <= 0 {
 		return errors.New("horizon_days must be positive")
+	}
+	if !json.Valid(s.FeaturePayload) || len(s.FeaturePayload) > maxPromptPayloadBytes {
+		return errors.New("feature payload must be valid JSON within the size limit")
 	}
 	return nil
 }
@@ -334,7 +385,3 @@ const (
 	InputSchemaV1   = "1.0.0"
 	OutputSchemaV1  = "1.0.0"
 )
-
-
-
-
