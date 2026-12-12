@@ -50,6 +50,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, mw *middleware.Middleware)
 	}
 	g.GET("/runs", read(h.ListRuns)...)
 	g.GET("/runs/:id", read(h.GetRun)...)
+	g.GET("/runs/:id/forecasts", read(h.ListForecasts)...)
 	g.GET("/recommendations/:id", read(h.GetRecommendation)...)
 	g.POST("/recommendations/:id/review", review(h.ReviewRecommendation)...)
 }
@@ -73,7 +74,7 @@ func (h *Handler) GetRun(c *gin.Context) {
 		httpx.Error(c, h.log, errs.Internal(err))
 		return
 	}
-	c.JSON(http.StatusOK, run)
+	c.JSON(http.StatusOK, runStatusResponse(run))
 }
 
 func (h *Handler) ListRuns(c *gin.Context) {
@@ -86,7 +87,97 @@ func (h *Handler) ListRuns(c *gin.Context) {
 		httpx.Error(c, h.log, errs.Internal(err))
 		return
 	}
-	c.JSON(http.StatusOK, runs)
+	response := make([]RunStatusResponse, 0, len(runs))
+	for i := range runs {
+		response = append(response, runStatusResponse(&runs[i]))
+	}
+	c.JSON(http.StatusOK, response)
+}
+
+func runStatusResponse(run *AIRun) RunStatusResponse {
+	progress := 0
+	switch run.Status {
+	case RunStatusPreparingFeatures:
+		progress = 20
+	case RunStatusRunning, RunStatusCancelRequested:
+		progress = 50
+	case RunStatusValidating:
+		progress = 80
+	case RunStatusSucceeded, RunStatusSucceededFallback, RunStatusFailed,
+		RunStatusCancelled, RunStatusExpired:
+		progress = 100
+	}
+	return RunStatusResponse{
+		RunID: run.ID, Status: run.Status, ForecastType: run.ForecastType,
+		CreatedAt: run.CreatedAt, Progress: progress, AttemptCount: run.AttemptCount,
+		StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
+		ErrorCode: run.ErrorCode, ErrorMessage: run.ErrorMessageSafe,
+		EstimatedCostMicros: run.EstimatedCostMicros,
+		ActualCostMicros:    run.ActualCostMicros,
+		InputTokens:         run.InputTokens, OutputTokens: run.OutputTokens,
+	}
+}
+
+func (h *Handler) ListForecasts(c *gin.Context) {
+	principal, ok := aiPrincipal(c)
+	if !ok {
+		return
+	}
+	runID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		httpx.Error(c, h.log, errs.Validation("id must be a valid UUID"))
+		return
+	}
+	run, err := h.svc.GetRun(c.Request.Context(), principal.OrgID, runID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			httpx.Error(c, h.log, errs.NotFound("AI run"))
+			return
+		}
+		httpx.Error(c, h.log, errs.Internal(err))
+		return
+	}
+	if run.Status != RunStatusSucceeded && run.Status != RunStatusSucceededFallback {
+		httpx.Error(c, h.log, errs.Conflict("forecast results are not available for this run"))
+		return
+	}
+	forecasts, err := h.svc.ListForecastsByRun(c.Request.Context(), principal.OrgID, runID)
+	if err != nil {
+		httpx.Error(c, h.log, errs.Internal(err))
+		return
+	}
+	response := make([]ForecastPointResponse, 0, len(forecasts))
+	for i := range forecasts {
+		response = append(response, forecastPointResponse(&forecasts[i]))
+	}
+	c.JSON(http.StatusOK, response)
+}
+
+func forecastPointResponse(forecast *AIForecast) ForecastPointResponse {
+	response := ForecastPointResponse{
+		BranchID: forecast.BranchID, WarehouseID: forecast.WarehouseID,
+		MedicineID:     forecast.MedicineID,
+		ForecastDate:   forecast.ForecastDate.UTC().Format("2006-01-02"),
+		PredictedUnits: string(forecast.PredictedUnits), UnitCode: forecast.UnitCode,
+		ConfidenceMethod: forecast.ConfidenceMethod, CurrencyCode: forecast.CurrencyCode,
+	}
+	if forecast.LowerBound != nil {
+		value := string(*forecast.LowerBound)
+		response.LowerBound = &value
+	}
+	if forecast.UpperBound != nil {
+		value := string(*forecast.UpperBound)
+		response.UpperBound = &value
+	}
+	if forecast.ConfidenceLevel != nil {
+		value := string(*forecast.ConfidenceLevel)
+		response.ConfidenceLevel = &value
+	}
+	if forecast.PredictedRevenue != nil {
+		value := string(*forecast.PredictedRevenue)
+		response.PredictedRevenue = &value
+	}
+	return response
 }
 
 func (h *Handler) ReviewRecommendation(c *gin.Context) {
