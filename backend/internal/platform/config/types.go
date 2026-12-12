@@ -330,6 +330,8 @@ type AIConfig struct {
 	BaseURL          string        `mapstructure:"base_url"`
 	APIKey           string        `mapstructure:"api_key"`
 	Timeout          time.Duration `mapstructure:"timeout"`
+	MaxRetries       int           `mapstructure:"max_retries"`
+	RetryBaseDelay   time.Duration `mapstructure:"retry_base_delay"`
 	MaxTokens        int           `mapstructure:"max_tokens"`
 	Temperature      float64       `mapstructure:"temperature"`
 	CostCapUSDPerDay float64       `mapstructure:"cost_cap_usd_per_day"`
