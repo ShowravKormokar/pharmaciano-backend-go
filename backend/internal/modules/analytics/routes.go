@@ -1,4 +1,4 @@
-﻿package analytics
+package analytics
 
 import (
 	"github.com/gin-gonic/gin"
