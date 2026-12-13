@@ -108,6 +108,10 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if c.Features.AnalyticsReadAPI && !c.Outbox.Enabled {
+		errs.add("features.analytics_read_api requires outbox.enabled=true for the projection consumer")
+	}
+
 	// JWT
 	alg := strings.ToUpper(c.JWT.Algorithm)
 	if alg != "HS256" {
