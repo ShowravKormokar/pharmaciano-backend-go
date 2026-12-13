@@ -1,4 +1,4 @@
-﻿package analytics
+package analytics
 
 import (
 	"fmt"
@@ -39,12 +39,16 @@ type salesOverviewRequest struct {
 // scope. Routes must remain disabled until projection/event prerequisites and
 // reconciliation gates are satisfied.
 func New(database *db.DB, log *zap.Logger, metrics ...*telemetry.Metrics) (*Handler, error) {
+	return NewWithTimezone(database, log, defaultDashboardTZ, metrics...)
+}
+
+func NewWithTimezone(database *db.DB, log *zap.Logger, timezone string, metrics ...*telemetry.Metrics) (*Handler, error) {
 	if database == nil {
 		return nil, fmt.Errorf("analytics handler: database is required")
 	}
 	repo := NewRepository(database)
 	return &Handler{
-		svc: NewService(repo, metrics...),
+		svc: NewServiceWithTimezone(repo, timezone, metrics...),
 		log: log,
 	}, nil
 }
