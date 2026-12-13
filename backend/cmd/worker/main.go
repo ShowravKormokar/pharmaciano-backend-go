@@ -17,6 +17,7 @@ import (
 	"backend/internal/jobs"
 	"backend/internal/jobs/handlers"
 	"backend/internal/modules/ai"
+	"backend/internal/modules/analytics"
 	"backend/internal/modules/notification"
 	"backend/internal/modules/report"
 	reportports "backend/internal/modules/report/ports"
@@ -132,6 +133,13 @@ func run() error {
 		registry := outbox.NewRegistry()
 		if err := notification.RegisterAIOutboxHandlers(registry, database); err != nil {
 			return fmt.Errorf("notification outbox handler registration: %w", err)
+		}
+		if cfg.Features.AnalyticsReadAPI {
+			if err := analytics.RegisterSalesHandlers(
+				registry, database, metrics, cfg.App.Timezone,
+			); err != nil {
+				return fmt.Errorf("analytics outbox handler registration: %w", err)
+			}
 		}
 
 		// Report generation task handler (gated behind cfg.Report.Enabled;
