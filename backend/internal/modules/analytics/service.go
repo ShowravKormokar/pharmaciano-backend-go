@@ -1,4 +1,4 @@
-﻿package analytics
+package analytics
 
 import (
 	"context"
@@ -16,9 +16,9 @@ import (
 )
 
 const (
-	datasetDashboard      = "analytics_sales_dashboard"
-	datasetSalesOverview  = "analytics_sales_overview"
-	defaultDashboardTZ    = "UTC"
+	datasetDashboard     = "analytics_sales_dashboard"
+	datasetSalesOverview = "analytics_sales_overview"
+	defaultDashboardTZ   = "Asia/Dhaka"
 )
 
 // SalesReader is the read-only persistence boundary for sales analytics
@@ -33,18 +33,28 @@ type SalesReader interface {
 // mutates business facts. Routes remain gated until projection/event
 // prerequisites and reconciliation gates are satisfied.
 type Service struct {
-	repo    SalesReader
-	metrics *telemetry.Metrics
-	now     func() time.Time
+	repo     SalesReader
+	metrics  *telemetry.Metrics
+	now      func() time.Time
+	timezone string
 }
 
 func NewService(repo SalesReader, metrics ...*telemetry.Metrics) *Service {
 	s := &Service{
-		repo: repo,
-		now:  func() time.Time { return time.Now().UTC() },
+		repo:     repo,
+		now:      func() time.Time { return time.Now().UTC() },
+		timezone: defaultDashboardTZ,
 	}
 	if len(metrics) > 0 {
 		s.metrics = metrics[0]
+	}
+	return s
+}
+
+func NewServiceWithTimezone(repo SalesReader, timezone string, metrics ...*telemetry.Metrics) *Service {
+	s := NewService(repo, metrics...)
+	if strings.TrimSpace(timezone) != "" {
+		s.timezone = strings.TrimSpace(timezone)
 	}
 	return s
 }
@@ -151,14 +161,20 @@ func (s *Service) GetDashboard(ctx context.Context, query *DashboardQuery) (resp
 		return DashboardResponse{}, err
 	}
 
-	// Business timezone policy is unresolved; until org timezone is frozen we use UTC.
-	// Do not trust browser locale.
-	tz := time.UTC
-	businessDate := started.In(tz)
-	if query.Date != nil {
-		businessDate = query.Date.In(tz)
+	tzName := defaultDashboardTZ
+	if s.timezone != "" {
+		tzName = s.timezone
 	}
-	businessDate = dateOnly(businessDate)
+	loc, locErr := time.LoadLocation(tzName)
+	if locErr != nil {
+		loc = time.FixedZone("UTC", 0)
+		tzName = "UTC"
+	}
+	businessDate := started.In(loc)
+	if query.Date != nil {
+		businessDate = query.Date.In(loc)
+	}
+	businessDate = dateOnlyIn(businessDate, loc)
 	currency := "BDT"
 
 	agg, err := s.repo.SumSalesDaily(ctx, scope, businessDate, currency)
@@ -177,7 +193,7 @@ func (s *Service) GetDashboard(ctx context.Context, query *DashboardQuery) (resp
 		DataAsOf:          agg.DataAsOf,
 		ProjectionVersion: agg.ProjectionVersion,
 		SourceStatus:      status,
-		Timezone:          defaultDashboardTZ,
+		Timezone:          tzName,
 		Currency:          currency,
 	}
 	if agg.Found && agg.DataAsOf != nil {
@@ -234,8 +250,17 @@ func (s *Service) GetSalesOverview(ctx context.Context, query *SalesOverviewQuer
 		return SalesOverviewResponse{}, err
 	}
 
-	from := dateOnly(query.From.UTC())
-	to := dateOnly(query.To.UTC())
+	tzName := defaultDashboardTZ
+	if s.timezone != "" {
+		tzName = s.timezone
+	}
+	loc, locErr := time.LoadLocation(tzName)
+	if locErr != nil {
+		loc = time.FixedZone("UTC", 0)
+		tzName = "UTC"
+	}
+	from := dateOnlyIn(query.From, loc)
+	to := dateOnlyIn(query.To, loc)
 	if !from.Before(to) {
 		return SalesOverviewResponse{}, errs.Validation("from must be earlier than to")
 	}
@@ -273,7 +298,7 @@ func (s *Service) GetSalesOverview(ctx context.Context, query *SalesOverviewQuer
 		DataAsOf:          meta.DataAsOf,
 		ProjectionVersion: meta.ProjectionVersion,
 		SourceStatus:      status,
-		Timezone:          defaultDashboardTZ,
+		Timezone:          tzName,
 		Currency:          query.Currency,
 	}
 	if meta.Found && meta.DataAsOf != nil {
@@ -297,6 +322,15 @@ func (s *Service) GetSalesOverview(ctx context.Context, query *SalesOverviewQuer
 func dateOnly(t time.Time) time.Time {
 	y, m, d := t.Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
+func dateOnlyIn(t time.Time, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = time.UTC
+	}
+	local := t.In(loc)
+	y, m, d := local.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, loc)
 }
 
 func zeroSalesTotals(currency string) SalesTotals {
