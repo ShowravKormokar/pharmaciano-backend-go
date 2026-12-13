@@ -17,6 +17,7 @@ import (
 
 	"backend/internal/common"
 	"backend/internal/platform/db"
+	"backend/internal/platform/outbox"
 	"backend/pkg/pagination"
 )
 
@@ -502,6 +503,55 @@ func (r *Repository) CreateSaleWithTx(
 		if len(transitions) > 0 {
 			if err := r.insertSaleTransitions(txCtx, transitions); err != nil {
 				return err
+			}
+		}
+
+		if created.Status == SaleStatusCompleted {
+			unitsSold := int64(0)
+			for i := range items {
+				unitsSold += items[i].BaseQuantity
+			}
+			payload, err := json.Marshal(map[string]any{
+				"sale_id":          created.ID,
+				"operation_id":     created.OperationID,
+				"sold_at":          created.SoldAt,
+				"currency_code":    created.CurrencyCode,
+				"gross_minor":      created.SubtotalMinor,
+				"discount_minor":   created.DiscountMinor + created.CouponDiscountMinor,
+				"tax_minor":        created.TaxMinor,
+				"net_minor":        created.TotalMinor,
+				"return_minor":     int64(0),
+				"units_sold":       unitsSold,
+				"source_operation": "checkout",
+			})
+			if err != nil {
+				return fmt.Errorf("sale: encode analytics completed payload: %w", err)
+			}
+			eventID := uuid.NewSHA1(uuid.NameSpaceOID,
+				[]byte("sale.completed:"+created.OperationID.String()))
+			occurredAt := created.SoldAt
+			if created.CompletedAt != nil {
+				occurredAt = *created.CompletedAt
+			}
+			store, err := outbox.NewStore(r.db, 64*1024)
+			if err != nil {
+				return err
+			}
+			if err := store.Append(txCtx, outbox.Event{
+				ID:               eventID,
+				OrganizationID:   created.OrganizationID,
+				SourceModule:     "sale",
+				BranchID:         &created.BranchID,
+				CausationID:      &created.OperationID,
+				AggregateType:    "sale",
+				AggregateID:      created.ID,
+				AggregateVersion: created.Version,
+				EventType:        "sale.completed",
+				SchemaVersion:    1,
+				Payload:          payload,
+				OccurredAt:       occurredAt,
+			}); err != nil {
+				return fmt.Errorf("sale: append analytics completed event: %w", err)
 			}
 		}
 
@@ -1022,6 +1072,63 @@ func (r *Repository) UpdateSaleStatus(ctx context.Context, scope SaleScope, id u
 				return err
 			}
 		}
+		if status == SaleStatusVoided {
+			var unitsSold int64
+			if err := r.db.FromCtx(txCtx).QueryRow(txCtx,
+				`SELECT COALESCE(SUM(base_quantity),0)::bigint
+				   FROM sale_items
+				  WHERE organization_id=$1 AND sale_id=$2 AND deleted_at IS NULL`,
+				updated.OrganizationID, updated.ID,
+			).Scan(&unitsSold); err != nil {
+				return err
+			}
+			payload, err := json.Marshal(map[string]any{
+				"sale_id":          updated.ID,
+				"operation_id":     updated.OperationID,
+				"sold_at":          updated.SoldAt,
+				"currency_code":    updated.CurrencyCode,
+				"gross_minor":      updated.SubtotalMinor,
+				"discount_minor":   updated.DiscountMinor + updated.CouponDiscountMinor,
+				"tax_minor":        updated.TaxMinor,
+				"net_minor":        updated.TotalMinor,
+				"return_minor":     int64(0),
+				"units_sold":       unitsSold,
+				"source_operation": "void",
+			})
+			if err != nil {
+				return fmt.Errorf("sale: encode analytics void payload: %w", err)
+			}
+			operationID := updated.OperationID
+			if operation != nil {
+				operationID = operation.OperationID
+			}
+			eventID := uuid.NewSHA1(uuid.NameSpaceOID,
+				[]byte("sale.voided:"+operationID.String()))
+			occurredAt := time.Now().UTC()
+			if voidedAt != nil {
+				occurredAt = *voidedAt
+			}
+			store, err := outbox.NewStore(r.db, 64*1024)
+			if err != nil {
+				return err
+			}
+			if err := store.Append(txCtx, outbox.Event{
+				ID:               eventID,
+				OrganizationID:   updated.OrganizationID,
+				SourceModule:     "sale",
+				BranchID:         &updated.BranchID,
+				CausationID:      &operationID,
+				AggregateType:    "sale",
+				AggregateID:      updated.ID,
+				AggregateVersion: updated.Version,
+				EventType:        "sale.voided",
+				SchemaVersion:    1,
+				Payload:          payload,
+				OccurredAt:       occurredAt,
+			}); err != nil {
+				return fmt.Errorf("sale: append analytics void event: %w", err)
+			}
+		}
 		return nil
 	})
 	return updated, err
@@ -1377,6 +1484,49 @@ func (r *Repository) UpdateSalesReturnStatus(ctx context.Context, scope SaleScop
 		if len(transitions) > 0 {
 			if err := r.insertSaleTransitions(txCtx, transitions); err != nil {
 				return err
+			}
+		}
+		if status == SaleReturnStatusPosted {
+			var unitsSold int64
+			if err := r.db.FromCtx(txCtx).QueryRow(txCtx,
+				`SELECT COALESCE(SUM(quantity),0)::bigint
+				   FROM sales_return_items
+				  WHERE organization_id=$1 AND sales_return_id=$2`,
+				updated.OrganizationID, updated.ID,
+			).Scan(&unitsSold); err != nil {
+				return err
+			}
+			payload, err := json.Marshal(map[string]any{
+				"sale_id": updated.SaleID, "operation_id": updated.OperationID,
+				"sold_at": updated.PostedAt, "currency_code": updated.CurrencyCode,
+				"gross_minor": int64(0), "discount_minor": int64(0), "tax_minor": int64(0),
+				"net_minor": updated.CreditTotalMinor, "return_minor": updated.CreditTotalMinor,
+				"units_sold": unitsSold, "source_operation": "posted_return",
+			})
+			if err != nil {
+				return fmt.Errorf("sale: encode analytics return payload: %w", err)
+			}
+			operationID := updated.OperationID
+			if operation != nil {
+				operationID = operation.OperationID
+			}
+			eventID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("sale.returned:"+operationID.String()))
+			occurredAt := time.Now().UTC()
+			if updated.PostedAt != nil {
+				occurredAt = *updated.PostedAt
+			}
+			store, err := outbox.NewStore(r.db, 64*1024)
+			if err != nil {
+				return err
+			}
+			if err := store.Append(txCtx, outbox.Event{
+				ID: eventID, OrganizationID: updated.OrganizationID, SourceModule: "sale",
+				BranchID: &updated.BranchID, CausationID: &operationID,
+				AggregateType: "sale_return", AggregateID: updated.ID,
+				AggregateVersion: updated.Version, EventType: "sale.returned",
+				SchemaVersion: 1, Payload: payload, OccurredAt: occurredAt,
+			}); err != nil {
+				return fmt.Errorf("sale: append analytics return event: %w", err)
 			}
 		}
 		return nil
