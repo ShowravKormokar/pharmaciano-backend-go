@@ -33,14 +33,15 @@ projection tables only.
 
 ### 1.3 Module Status
 
-Partially implemented and gated. Two read-only endpoints are mounted:
-`GET /analytics/dashboard` and `GET /analytics/sales/overview`. The module is
-gated behind the `features.analytics_read_api` flag (default disabled) and
-must remain unregistered until:
+Partially implemented and gated. Two read-only endpoints are mounted only when
+enabled: `GET /analytics/dashboard` and `GET /analytics/sales/overview`. The
+module is gated behind `features.analytics_read_api` (default disabled) and
+requires `outbox.enabled=true`. It must remain unregistered until:
 
-- `analytics_*` projections/migrations are installed.
-- Frozen Sale outbox event contracts and producers exist.
-- A transactional consumer processes events into projections.
+- Migration `000032_analytics_sales_projection` is installed.
+- Frozen Sale `sale.completed`, `sale.returned`, and `sale.voided` outbox
+  contracts are produced by the Sale transaction.
+- The transactional `analytics_sales_daily` consumer processes events.
 - Reconciliation gates (projection vs. source snapshot) pass.
 - All other endpoints in the contract (inventory, valuation, profitability,
   customer, exports) stay unexposed until their owner contracts, permissions,
