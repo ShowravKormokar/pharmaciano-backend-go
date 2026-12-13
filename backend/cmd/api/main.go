@@ -16,6 +16,7 @@ import (
 
 	"backend/internal/middleware"
 	"backend/internal/modules/ai"
+	"backend/internal/modules/analytics"
 	auditmodule "backend/internal/modules/audit"
 	"backend/internal/modules/auth"
 	"backend/internal/modules/branch"
@@ -320,6 +321,17 @@ func run() error {
 	}
 	if purchaseHandler != nil {
 		modules = append(modules, purchaseHandler)
+	}
+
+	if cfg.Features.AnalyticsReadAPI {
+		analyticsHandler, err := analytics.NewWithTimezone(pg, log, cfg.App.Timezone, metrics)
+		if err != nil {
+			return fmt.Errorf("analytics module init: %w", err)
+		}
+		modules = append(modules, analyticsHandler)
+		log.Warn("analytics read API enabled; serve only after migration 000032 and Sale reconciliation gates pass")
+	} else {
+		log.Info("analytics read API disabled by configuration")
 	}
 
 	aiOutbox, err := outbox.NewStore(pg, cfg.Outbox.MaxPayloadBytes)
