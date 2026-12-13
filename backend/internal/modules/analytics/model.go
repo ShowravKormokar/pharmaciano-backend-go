@@ -1,4 +1,4 @@
-﻿package analytics
+package analytics
 
 import (
 	"time"
@@ -68,19 +68,19 @@ type AnalyticsSalesDaily struct {
 // contribution applied to the daily sales projection. It supports idempotent
 // replay/rebuild and prevents duplicate effects when the same event is redelivered.
 type AnalyticsSalesDailyContribution struct {
-	ID             uuid.UUID  `db:"id"               json:"id"`
-	CreatedAt      time.Time  `db:"created_at"       json:"created_at"`
-	OrganizationID uuid.UUID  `db:"organization_id"  json:"organization_id"`
-	BranchID       uuid.UUID  `db:"branch_id"        json:"branch_id"`
-	BusinessDate   time.Time  `db:"business_date"    json:"business_date"`
-	Currency       string     `db:"currency"         json:"currency"`
-	EventID        uuid.UUID  `db:"event_id"         json:"event_id"`
-	SourceModule   string     `db:"source_module"    json:"source_module"`
-	AggregateType  string     `db:"aggregate_type"   json:"aggregate_type"`
-	AggregateID    uuid.UUID  `db:"aggregate_id"     json:"aggregate_id"`
-	AggregateVersion int64    `db:"aggregate_version" json:"aggregate_version"`
+	ID                uuid.UUID  `db:"id"               json:"id"`
+	CreatedAt         time.Time  `db:"created_at"       json:"created_at"`
+	OrganizationID    uuid.UUID  `db:"organization_id"  json:"organization_id"`
+	BranchID          uuid.UUID  `db:"branch_id"        json:"branch_id"`
+	BusinessDate      time.Time  `db:"business_date"    json:"business_date"`
+	Currency          string     `db:"currency"         json:"currency"`
+	EventID           uuid.UUID  `db:"event_id"         json:"event_id"`
+	SourceModule      string     `db:"source_module"    json:"source_module"`
+	AggregateType     string     `db:"aggregate_type"   json:"aggregate_type"`
+	AggregateID       uuid.UUID  `db:"aggregate_id"     json:"aggregate_id"`
+	AggregateVersion  int64      `db:"aggregate_version" json:"aggregate_version"`
 	SourceOperationID *uuid.UUID `db:"source_operation_id" json:"source_operation_id,omitempty"`
-	OccurredAt     time.Time  `db:"occurred_at"      json:"occurred_at"`
+	OccurredAt        time.Time  `db:"occurred_at"      json:"occurred_at"`
 
 	CompletedSaleCountDelta int64      `db:"completed_sale_count_delta" json:"completed_sale_count_delta"`
 	GrossSalesDelta         MoneyMinor `db:"gross_sales_delta"          json:"gross_sales_delta"`
@@ -95,14 +95,14 @@ type AnalyticsSalesDailyContribution struct {
 // source ordering semantics support checkpointing. It is an optimization only;
 // it must never be used to skip an unprocessed event.
 type AnalyticsProjectionCheckpoint struct {
-	ConsumerName      string    `db:"consumer_name"       json:"consumer_name"`
-	OrganizationID    uuid.UUID `db:"organization_id"     json:"organization_id"`
-	ProjectionName    string    `db:"projection_name"     json:"projection_name"`
-	SchemaVersion     int32     `db:"schema_version"      json:"schema_version"`
-	SourceCursor      *string   `db:"source_cursor"       json:"source_cursor,omitempty"`
-	SourceSequence    *int64    `db:"source_sequence"     json:"source_sequence,omitempty"`
-	Watermark         *time.Time `db:"watermark"          json:"watermark,omitempty"`
-	UpdatedAt         time.Time `db:"updated_at"          json:"updated_at"`
+	ConsumerName   string     `db:"consumer_name"       json:"consumer_name"`
+	OrganizationID uuid.UUID  `db:"organization_id"     json:"organization_id"`
+	ProjectionName string     `db:"projection_name"     json:"projection_name"`
+	SchemaVersion  int32      `db:"schema_version"      json:"schema_version"`
+	SourceCursor   *string    `db:"source_cursor"       json:"source_cursor,omitempty"`
+	SourceSequence *int64     `db:"source_sequence"     json:"source_sequence,omitempty"`
+	Watermark      *time.Time `db:"watermark"          json:"watermark,omitempty"`
+	UpdatedAt      time.Time  `db:"updated_at"          json:"updated_at"`
 }
 
 // AnalyticsProjectionFailure records sanitized projection handler failures for
