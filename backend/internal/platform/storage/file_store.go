@@ -1,4 +1,4 @@
-﻿// Package storage is the abstract file-object channel. It exists so the rest of the app never
+// Package storage is the abstract file-object channel. It exists so the rest of the app never
 // touches os.* directly: repositories/services call Store.Put/Get/Delete and
 // stay ignorant of where bytes physically live, exactly like the Mailer
 // interface abstracts email delivery.
@@ -34,6 +34,7 @@ import (
 type Store interface {
 	Put(ctx context.Context, obj ObjectInput) (ObjectRef, error)
 	Get(ctx context.Context, ref ObjectRef) (io.ReadCloser, ObjectInfo, error)
+	Verify(ctx context.Context, ref ObjectRef, expectedSHA256 string, expectedSize int64) (ObjectInfo, error)
 	Delete(ctx context.Context, ref ObjectRef) error
 	URL(ctx context.Context, ref ObjectRef, ttl time.Duration) (string, error)
 	Close() error
@@ -333,6 +334,32 @@ func (l *local) getObject(ctx context.Context, ref ObjectRef) (io.ReadCloser, Ob
 	}
 
 	return f, info, nil
+}
+
+// Verify computes the actual object hash and size before an authorized
+// download is exposed. Metadata sidecars are never treated as proof of bytes.
+func (l *local) Verify(ctx context.Context, ref ObjectRef, expectedSHA256 string, expectedSize int64) (ObjectInfo, error) {
+	rc, info, err := l.getObject(ctx, ref)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	defer rc.Close()
+
+	h := sha256.New()
+	n, err := io.Copy(h, rc)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	if expectedSize >= 0 && n != expectedSize {
+		return ObjectInfo{}, fmt.Errorf("storage: size mismatch: got %d expected %d", n, expectedSize)
+	}
+	actual := hex.EncodeToString(h.Sum(nil))
+	if expectedSHA256 != "" && !strings.EqualFold(actual, expectedSHA256) {
+		return ObjectInfo{}, fmt.Errorf("storage: checksum mismatch")
+	}
+	info.Size = n
+	info.SHA256 = actual
+	return info, nil
 }
 
 // ---- Delete -----------------------------
