@@ -78,6 +78,19 @@ func HMACHex(key string, version int) string {
 	return hex.EncodeToString(HMACKey(key, version))
 }
 
+// HMACKeyWithSecret signs a client idempotency key with the configured
+// server secret. This is the production form; HMACHex remains a test/helper
+// compatibility wrapper.
+func HMACKeyWithSecret(key, secret string, version int) []byte {
+	mac := hmac.New(sha256.New, []byte(fmt.Sprintf("report-idempotency-v%d:%s", version, secret)))
+	mac.Write([]byte(key))
+	return mac.Sum(nil)
+}
+
+func HMACHexWithSecret(key, secret string, version int) string {
+	return hex.EncodeToString(HMACKeyWithSecret(key, secret, version))
+}
+
 // CreateIdempotency inserts a durable idempotency identity. Returns
 // ErrIdempotencyConflict if the (org, requester, key_hmac) already exists with
 // a different request hash (same key, different request).
@@ -102,16 +115,22 @@ func (r *Repository) CreateIdempotency(ctx context.Context, idem *Idempotency) e
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Key exists: check whether the stored request hash matches.
 		const verify = `
-			SELECT request_hash = $1
+			SELECT request_hash, job_id, expires_at
 			FROM report_idempotency
 			WHERE organization_id = $2 AND requested_by = $3 AND key_hmac = $4`
+		var storedHash []byte
+		var storedJob pgtype.UUID
+		var expiresAt time.Time
 		err = r.db.FromCtx(ctx).QueryRow(ctx, verify,
 			idem.RequestHash, idem.OrganizationID, idem.RequestedBy, idem.KeyHMAC,
-		).Scan(&same)
+		).Scan(&storedHash, &storedJob, &expiresAt)
 		if err != nil {
 			return errs.DatabaseError(err)
 		}
+		same = hmac.Equal(storedHash, idem.RequestHash)
 		if same {
+			idem.JobID = storedJob
+			idem.ExpiresAt = expiresAt
 			return ErrIdempotencyReplay
 		}
 		return ErrIdempotencyConflict
@@ -137,6 +156,44 @@ func (r *Repository) LinkIdempotencyJob(ctx context.Context, orgID, requestedBy 
 		return ErrIdempotencyConflict
 	}
 	return nil
+}
+
+// ValidateBranchScope verifies every requested branch belongs to the active
+// organization and is not soft-deleted. This is a tenant boundary check, not
+// a replacement for principal-scope intersection.
+func (r *Repository) ValidateBranchScope(ctx context.Context, orgID uuid.UUID, branchIDs []uuid.UUID) error {
+	if len(branchIDs) == 0 {
+		return nil
+	}
+	var count int
+	err := r.db.FromCtx(ctx).QueryRow(ctx, `
+		SELECT count(*) FROM branches
+		WHERE organization_id = $1 AND id = ANY($2::uuid[])
+		  AND deleted_at IS NULL AND is_active = true`,
+		orgID, branchIDs).Scan(&count)
+	if err != nil {
+		return errs.DatabaseError(err)
+	}
+	if count != len(uniqueUUIDs(branchIDs)) {
+		return errs.Forbidden("one or more requested branches are outside the organization")
+	}
+	return nil
+}
+
+func uniqueUUIDs(ids []uuid.UUID) []uuid.UUID {
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+	out := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if id == uuid.Nil {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 // ErrIdempotencyReplay is returned when the same key+same request is seen again.
@@ -237,10 +294,10 @@ func (r *Repository) ClaimJob(ctx context.Context, orgID, jobID uuid.UUID, owner
 		SET status = 'running',
 		    attempt_count = attempt_count + 1,
 		    lease_generation = lease_generation + 1,
-		    lease_owner = $4,
-		    lease_until = $5,
-		    heartbeat_at = $5,
-		    started_at = COALESCE(started_at, $5)
+		    lease_owner = $3,
+		    lease_until = $4,
+		    heartbeat_at = $4,
+		    started_at = COALESCE(started_at, $4)
 		WHERE id = $1
 		  AND organization_id = $2
 		  AND status IN ('queued', 'retry_wait')
@@ -255,7 +312,7 @@ func (r *Repository) ClaimJob(ctx context.Context, orgID, jobID uuid.UUID, owner
 	)
 	SELECT * FROM claimed`
 	j, err := scanJob(r.db.FromCtx(ctx).QueryRow(ctx, query,
-		jobID, orgID, owner, now.Add(lease).UTC(), now.Add(lease).UTC()))
+		jobID, orgID, owner, now.Add(lease).UTC(), now.UTC()))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrJobNotClaimable
@@ -296,11 +353,16 @@ var ErrLeaseLost = errors.New("report: lease lost")
 func (r *Repository) CancelRequested(ctx context.Context, orgID, jobID uuid.UUID, leaseGeneration int64, owner string, at time.Time) (bool, error) {
 	const query = `
 	UPDATE report_jobs
-	SET cancel_requested_at = $3
+	SET cancel_requested_at = $3,
+	    status = CASE WHEN status = 'running' THEN 'cancel_requested' ELSE 'cancelled' END,
+	    completed_at = CASE WHEN status = 'running' THEN completed_at ELSE $3 END,
+	    lease_owner = CASE WHEN status = 'running' THEN lease_owner ELSE NULL END,
+	    lease_until = CASE WHEN status = 'running' THEN lease_until ELSE NULL END
 	WHERE id = $1 AND organization_id = $2
 	  AND status IN ('queued', 'running', 'retry_wait')
 	  AND (
 	    (status = 'queued' AND lease_owner IS NULL)
+	    OR (status = 'retry_wait' AND lease_owner IS NULL)
 	    OR (lease_generation = $4 AND lease_owner = $5)
 	  )`
 	tag, err := r.db.FromCtx(ctx).Exec(ctx, query, jobID, orgID, at, leaseGeneration, owner)
@@ -322,7 +384,7 @@ func (r *Repository) FinalizeSucceeded(ctx context.Context, orgID, jobID uuid.UU
 			    lease_until = NULL, lease_generation = lease_generation + 1,
 			    updated_at = $3
 			WHERE id = $1 AND organization_id = $2 AND lease_generation = $4
-			  AND status IN ('running', 'cancel_requested')`
+			  AND status = 'running'`
 		if _, err := r.db.FromCtx(txCtx).Exec(txCtx, finalize, jobID, orgID, now, leaseGeneration); err != nil {
 			return errs.DatabaseError(err)
 		}
@@ -381,6 +443,26 @@ func (r *Repository) MarkJobFailed(ctx context.Context, orgID, jobID uuid.UUID, 
 	WHERE id = $1 AND organization_id = $2 AND lease_generation = $6
 	  AND status IN ('running', 'cancel_requested', 'retry_wait')`
 	tag, err := r.db.FromCtx(ctx).Exec(ctx, query, jobID, orgID, at, code, message, leaseGeneration)
+	if err != nil {
+		return errs.DatabaseError(err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
+// MarkJobCancelled acknowledges cooperative cancellation while the current
+// lease owns the job.
+func (r *Repository) MarkJobCancelled(ctx context.Context, orgID, jobID uuid.UUID, leaseGeneration int64, at time.Time) error {
+	const query = `
+	UPDATE report_jobs
+	SET status = 'cancelled', completed_at = $3,
+	    lease_owner = NULL, lease_until = NULL,
+	    lease_generation = lease_generation + 1, updated_at = $3
+	WHERE id = $1 AND organization_id = $2
+	  AND lease_generation = $4 AND status = 'cancel_requested'`
+	tag, err := r.db.FromCtx(ctx).Exec(ctx, query, jobID, orgID, at, leaseGeneration)
 	if err != nil {
 		return errs.DatabaseError(err)
 	}
@@ -453,6 +535,51 @@ func (r *Repository) GetArtifact(ctx context.Context, orgID, jobID uuid.UUID, fo
 	}
 	a.DeletedAt = deletedAt
 	return &a, nil
+}
+
+// GetProvenance returns immutable tenant-scoped execution provenance.
+func (r *Repository) GetProvenance(ctx context.Context, orgID, jobID uuid.UUID) (*Provenance, error) {
+	var p Provenance
+	var dataAsOf, resolvedFrom, resolvedTo pgtype.Timestamptz
+	err := r.db.FromCtx(ctx).QueryRow(ctx, `
+		SELECT id, organization_id, job_id, definition_version, renderer_version,
+		       normalized_request_hash, scope_snapshot, source_watermarks, data_as_of,
+		       consistency_mode, timezone, resolved_from, resolved_to, row_count,
+		       warning_codes, completeness, checksum_sha256, generated_at
+		FROM report_run_provenance
+		WHERE organization_id = $1 AND job_id = $2`,
+		orgID, jobID,
+	).Scan(
+		&p.ID, &p.OrganizationID, &p.JobID, &p.DefinitionVersion, &p.RendererVersion,
+		&p.NormalizedRequestHash, &p.ScopeSnapshot, &p.SourceWatermarks, &dataAsOf,
+		&p.ConsistencyMode, &p.Timezone, &resolvedFrom, &resolvedTo, &p.RowCount,
+		&p.WarningCodes, &p.Completeness, &p.ChecksumSHA256, &p.GeneratedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errs.NotFound("report provenance")
+		}
+		return nil, errs.DatabaseError(err)
+	}
+	p.DataAsOf = dataAsOf
+	p.ResolvedFrom = resolvedFrom
+	p.ResolvedTo = resolvedTo
+	return &p, nil
+}
+
+func (r *Repository) MarkArtifactStatus(ctx context.Context, orgID, jobID uuid.UUID, format, status string) error {
+	tag, err := r.db.FromCtx(ctx).Exec(ctx, `
+		UPDATE report_artifacts
+		SET status = $4
+		WHERE organization_id = $1 AND job_id = $2 AND format = $3`,
+		orgID, jobID, format, status)
+	if err != nil {
+		return errs.DatabaseError(err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errs.NotFound("report artifact")
+	}
+	return nil
 }
 
 // CreateAttempt appends an execution attempt record.
