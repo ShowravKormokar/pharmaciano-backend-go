@@ -451,6 +451,7 @@ type SeedConfig struct {
 type ReportConfig struct {
 	Enabled              bool   `mapstructure:"enabled"`
 	StorageNamespace     string `mapstructure:"storage_namespace"`
+	HMACSecret           string `mapstructure:"hmac_secret"`
 	DefaultPageSize      int    `mapstructure:"default_page_size"`
 	MaxPageSize          int    `mapstructure:"max_page_size"`
 	MaxExportRows        int    `mapstructure:"max_export_rows"`
