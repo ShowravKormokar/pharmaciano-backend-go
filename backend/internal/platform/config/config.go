@@ -237,6 +237,18 @@ func applyDefaults(v *viper.Viper) {
 
 	v.SetDefault("storage.fsync_on_write", true)
 
+	v.SetDefault("report.enabled", false)
+	v.SetDefault("report.storage_namespace", "reports")
+	v.SetDefault("report.default_page_size", 20)
+	v.SetDefault("report.max_page_size", 100)
+	v.SetDefault("report.max_export_rows", 100000)
+	v.SetDefault("report.max_execution_seconds", 300)
+	v.SetDefault("report.max_file_size_mb", 25)
+	v.SetDefault("report.max_date_range_days", 90)
+	v.SetDefault("report.max_concurrency_per_org", 5)
+	v.SetDefault("report.default_retention_days", 7)
+	v.SetDefault("report.hmac_key_version", 1)
+
 	v.SetDefault("idempotency.ttl", 24*time.Hour)
 	v.SetDefault("idempotency.key_max_length", 128)
 
@@ -373,7 +385,19 @@ func bindEnvVars(v *viper.Viper) {
 		"audit.loki.enabled": "AUDIT_LOKI_ENABLED",
 		"audit.loki.url":     "AUDIT_LOKI_URL",
 
-		"storage.fsync_on_write": "STORAGE_FSYNC_ON_WRITE",
+		"storage.fsync_on_write":         "STORAGE_FSYNC_ON_WRITE",
+		"report.enabled":                 "REPORT_ENABLED",
+		"report.storage_namespace":       "REPORT_STORAGE_NAMESPACE",
+		"report.default_page_size":       "REPORT_DEFAULT_PAGE_SIZE",
+		"report.max_page_size":           "REPORT_MAX_PAGE_SIZE",
+		"report.max_export_rows":         "REPORT_MAX_EXPORT_ROWS",
+		"report.max_execution_seconds":   "REPORT_MAX_EXECUTION_SECONDS",
+		"report.max_file_size_mb":        "REPORT_MAX_FILE_SIZE_MB",
+		"report.max_date_range_days":     "REPORT_MAX_DATE_RANGE_DAYS",
+		"report.max_concurrency_per_org": "REPORT_MAX_CONCURRENT_PER_ORG",
+		"report.default_retention_days":  "REPORT_DEFAULT_RETENTION_DAYS",
+		"report.hmac_key_version":        "REPORT_HMAC_KEY_VERSION",
+		"report.hmac_secret":             "REPORT_HMAC_SECRET",
 
 		"pagination.cursor_signing_key": "CURSOR_SIGNING_KEY",
 
@@ -384,6 +408,7 @@ func bindEnvVars(v *viper.Viper) {
 
 		"rate_limit.enabled":                     "RATE_LIMIT_ENABLED",
 		"rate_limit.policies.pos_checkout.limit": "RATE_LIMIT_POS_CHECKOUT_RPM",
+		"rate_limit.policies.export.limit":       "RATE_LIMIT_EXPORT_PER_HOUR",
 		"idempotency.ttl":                        "IDEMPOTENCY_TTL",
 		"idempotency.key_max_length":             "IDEMPOTENCY_KEY_MAX_LENGTH",
 	}
