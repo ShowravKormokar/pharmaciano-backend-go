@@ -1,6 +1,8 @@
 package report
 
 import (
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -16,6 +18,17 @@ import (
 )
 
 const idempotencyKeyHeader = "Idempotency-Key"
+
+func ensureSingleJSONValue(decoder *json.Decoder) error {
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("multiple JSON values are not allowed")
+		}
+		return err
+	}
+	return nil
+}
 
 type Handler struct {
 	svc *Service
@@ -49,8 +62,20 @@ func NewHandler(svc *Service, val *validator.Validator, log *zap.Logger) *Handle
 // @Router /reports/generate [post]
 func (h *Handler) Generate(c *gin.Context) {
 	var req GenerateRequest
-	if err := httpx.BindJSON(c, h.val, &req); err != nil {
-		httpx.Error(c, h.log, err)
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		httpx.Error(c, h.log, errs.Validation("request body is not valid JSON").WithCause(err))
+		return
+	}
+	if h.val != nil {
+		if err := httpx.Validate(h.val, &req); err != nil {
+			httpx.Error(c, h.log, err)
+			return
+		}
+	}
+	if err := ensureSingleJSONValue(decoder); err != nil {
+		httpx.Error(c, h.log, errs.Validation("request body must contain one JSON object").WithCause(err))
 		return
 	}
 	idempotencyKey := strings.TrimSpace(c.GetHeader(idempotencyKeyHeader))
