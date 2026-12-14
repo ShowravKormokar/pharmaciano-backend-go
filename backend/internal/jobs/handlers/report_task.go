@@ -20,7 +20,7 @@ type ReportTaskHandler struct {
 
 // ReportService is the subset of report.Service needed by the task handler.
 type ReportService interface {
-	Execute(ctx context.Context, jobID string) error
+	Execute(ctx context.Context, organizationID, jobID string) error
 }
 
 // NewReportTaskHandler constructs a handler for report generation outbox events.
@@ -38,7 +38,8 @@ func NewReportTaskHandler(svc ReportService, log *zap.Logger) outbox.Handler {
 // Handle processes a single report.requested outbox event.
 func (h *ReportTaskHandler) Handle(ctx context.Context, event outbox.Event) error {
 	var payload struct {
-		JobID string `json:"job_id"`
+		JobID        string `json:"job_id"`
+		Organization string `json:"organization"`
 	}
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
 		return fmt.Errorf("report task: decode payload: %w", err)
@@ -46,7 +47,10 @@ func (h *ReportTaskHandler) Handle(ctx context.Context, event outbox.Event) erro
 	if payload.JobID == "" {
 		return fmt.Errorf("report task: missing job_id in payload")
 	}
-	if err := h.svc.Execute(ctx, payload.JobID); err != nil {
+	if payload.Organization == "" {
+		return fmt.Errorf("report task: missing organization in payload")
+	}
+	if err := h.svc.Execute(ctx, payload.Organization, payload.JobID); err != nil {
 		h.log.Error("report task execution failed",
 			zap.String("event_id", event.ID.String()),
 			zap.String("job_id", payload.JobID),
