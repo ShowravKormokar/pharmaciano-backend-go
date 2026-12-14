@@ -7,6 +7,7 @@ package report
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -85,4 +86,18 @@ func (s ReadScope) String() string {
 		return fmt.Sprintf("org=%s scope=org-wide", s.OrganizationID)
 	}
 	return fmt.Sprintf("org=%s branches=%d", s.OrganizationID, len(s.BranchIDs))
+}
+
+// JSON returns the immutable, JSONB-safe scope snapshot persisted in report
+// jobs and provenance. It never serializes as a bare string.
+func (s ReadScope) JSON() ([]byte, error) {
+	return json.Marshal(struct {
+		OrganizationID string      `json:"organization_id"`
+		BranchIDs      []uuid.UUID `json:"branch_ids"`
+		OrgWide        bool        `json:"org_wide"`
+	}{
+		OrganizationID: s.OrganizationID.String(),
+		BranchIDs:      s.BranchIDs,
+		OrgWide:        s.OrgWide,
+	})
 }
