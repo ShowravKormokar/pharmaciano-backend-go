@@ -262,6 +262,20 @@ storage:
     - text/csv
     - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
 
+report:
+  enabled: false
+  storage_namespace: reports
+  default_page_size: 20
+  max_page_size: 100
+  max_export_rows: 100000
+  max_execution_seconds: 300
+  max_file_size_mb: 25
+  max_date_range_days: 90
+  max_concurrency_per_org: 5
+  default_retention_days: 7
+  hmac_key_version: 1
+  hmac_secret: ""
+
 backup:
   enabled: false
   schedule: "0 2 * * *"
