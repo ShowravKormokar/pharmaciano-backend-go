@@ -328,6 +328,19 @@ func (c *Config) Validate() error {
 	// Report routes and worker task are gated behind reports.enabled. When
 	// enabled, the limits must be sane and the artifact storage namespace valid.
 	if c.Report.Enabled {
+		if c.App.Env == "prod" || c.App.Env == "production" {
+			if c.Storage.Driver == "" || c.Storage.Driver == "local" {
+				errs.add("report.enabled cannot use storage.driver=local in production")
+			}
+		}
+		if c.Outbox.Enabled == false {
+			errs.add("report.enabled requires outbox.enabled=true")
+		}
+		if c.Report.HMACSecret == "" {
+			errs.add("report.hmac_secret must be configured")
+		} else if len(c.Report.HMACSecret) < 32 {
+			errs.add("report.hmac_secret must be at least 32 bytes")
+		}
 		if c.Report.DefaultPageSize <= 0 {
 			errs.add("report.default_page_size must be > 0")
 		}
