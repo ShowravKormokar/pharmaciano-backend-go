@@ -12,16 +12,16 @@ import (
 // (REPORT_CONTRACT §22 Phase 0 / Phase 1).
 func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, mw *middleware.Middleware) {
 	view := func(handler gin.HandlerFunc) []gin.HandlerFunc {
-		return append([]gin.HandlerFunc{mw.RateLimit("report_view")},
+		return append([]gin.HandlerFunc{mw.RateLimit("auth_read")},
 			append(mw.Protected(constants.ModuleReports, constants.ActionView), handler)...)
 	}
 	export := func(handler gin.HandlerFunc) []gin.HandlerFunc {
-		return append([]gin.HandlerFunc{mw.RateLimit("report_export")},
+		return append([]gin.HandlerFunc{mw.RateLimit("auth_write")},
 			append(mw.Protected(constants.ModuleReports, constants.ActionExport), handler)...)
 	}
 	generate := func(handler gin.HandlerFunc) []gin.HandlerFunc {
-		return append([]gin.HandlerFunc{mw.RateLimit("report_generate")},
-			append(mw.Protected(constants.ModuleReports, constants.ActionView), handler)...)
+		return append([]gin.HandlerFunc{mw.RateLimit("export")},
+			append(mw.Protected(constants.ModuleReports, constants.ActionExport), handler)...)
 	}
 
 	group := rg.Group("/reports")
@@ -30,5 +30,5 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, mw *middleware.Middleware)
 	group.GET("/jobs", view(h.ListJobs)...)
 	group.GET("/jobs/:id", view(h.GetJobStatus)...)
 	group.POST("/jobs/:id/cancel", export(h.CancelJob)...)
-	group.GET("/jobs/:id/download", export(h.Download)...)
+	group.GET("/jobs/:id/download", view(h.Download)...)
 }
