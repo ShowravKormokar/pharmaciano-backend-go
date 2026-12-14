@@ -63,12 +63,12 @@ Source modules -> Report (none; Report is a consumer only)
 
 | Method | Path | Handler | Rate policy | Permission |
 |---|---|---|---|---|
-| GET | `/reports/catalog` | `GetCatalog` | `report_view` | `reports:view` |
-| POST | `/reports/generate` | `Generate` | `report_generate` | `reports:export` |
-| GET | `/reports/jobs` | `ListJobs` | `report_view` | `reports:view` |
-| GET | `/reports/jobs/:id` | `GetJobStatus` | `report_view` | `reports:view` |
-| POST | `/reports/jobs/:id/cancel` | `CancelJob` | `report_export` | `reports:export` |
-| GET | `/reports/jobs/:id/download` | `Download` | `report_export` | `reports:export` |
+| GET | `/reports/catalog` | `GetCatalog` | `auth_read` | `reports:view` |
+| POST | `/reports/generate` | `Generate` | `export` | `reports:export` + `sales:view` |
+| GET | `/reports/jobs` | `ListJobs` | `auth_read` | `reports:view` |
+| GET | `/reports/jobs/:id` | `GetJobStatus` | `auth_read` | `reports:view` + `sales:view` |
+| POST | `/reports/jobs/:id/cancel` | `CancelJob` | `auth_write` | `reports:export` |
+| GET | `/reports/jobs/:id/download` | `Download` | `auth_read` | `reports:view` + `sales:view` |
 
 ### 3.2 RBAC permissions
 
@@ -77,8 +77,7 @@ Source modules -> Report (none; Report is a consumer only)
 
 ### 3.3 Rate policies
 
-- `report_view`, `report_generate`, `report_export` --- dedicated report rate
-  policies.
+- `auth_read`, `auth_write`, `export` --- shared native rate policies.
 
 ------------------------------------------------------------------------
 
