@@ -177,7 +177,7 @@
     summary: Download a completed report artifact
     description: |
       Streams a completed report artifact (CSV) to the caller. Requires
-      `reports:export`. The artifact is private, expires after the configured
+      `reports:view` plus the report source permission. The artifact is private, expires after the configured
       retention window, and is checksum-verified before delivery.
     tags: [reports]
     parameters:
