@@ -44,6 +44,7 @@ type Service struct {
 	metrics        *telemetry.Metrics
 	now            func() time.Time
 	hmacKeyVersion int
+	hmacKeySecret  string
 }
 
 // New assembles the Report service.
@@ -95,6 +96,7 @@ func NewService(repo *Repository, sales ports.SalesReader, storage storage.Store
 		metrics:        metrics,
 		now:            now,
 		hmacKeyVersion: cfg.HMACKeyVersion,
+		hmacKeySecret:  cfg.HMACSecret,
 	}
 }
 
@@ -128,6 +130,9 @@ func (s *Service) Generate(ctx context.Context, req *GenerateRequest, idempotenc
 	if !appctx.HasPermission(ctx, constants.ModuleReports, "export") {
 		return nil, errs.Forbidden("reports:export is required")
 	}
+	if !appctx.HasPermission(ctx, constants.ModuleSales, "view") {
+		return nil, errs.Forbidden("sales:view is required")
+	}
 	def, ok := s.registry.Latest(req.Type)
 	if !ok {
 		return nil, errs.NotFound("report type")
@@ -142,6 +147,18 @@ func (s *Service) Generate(ctx context.Context, req *GenerateRequest, idempotenc
 			Field: constants.HeaderIdempotencyKey, Rule: "required",
 		})
 	}
+	if len(idempotencyKey) < 16 || len(idempotencyKey) > 128 {
+		return nil, errs.Validation("idempotency key length must be 16 to 128 characters", errs.FieldError{
+			Field: constants.HeaderIdempotencyKey, Rule: "length",
+		})
+	}
+	if len(req.Filters.BranchIDs) > 100 {
+		return nil, errs.Validation("too many branch selectors", errs.FieldError{Field: "filters.branch_ids", Rule: "max"})
+	}
+	if len(req.Filters.WarehouseIDs) > 0 {
+		return nil, errs.Validation("warehouse selectors are not supported by this report definition",
+			errs.FieldError{Field: "filters.warehouse_ids", Rule: "unsupported"})
+	}
 
 	from, to, err := parseDateRange(req.Filters.From, req.Filters.To, s.cfg.MaxDateRangeDays)
 	if err != nil {
@@ -150,6 +167,9 @@ func (s *Service) Generate(ctx context.Context, req *GenerateRequest, idempotenc
 
 	scope, err := ResolveScope(ctx, req.Filters.BranchIDs)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.ValidateBranchScope(ctx, scope.OrganizationID, scope.BranchIDs); err != nil {
 		return nil, err
 	}
 
@@ -163,7 +183,7 @@ func (s *Service) Generate(ctx context.Context, req *GenerateRequest, idempotenc
 		return nil, errs.Internal(err)
 	}
 	requestHash := HashFilters(filterBytes)
-	keyHMAC := HMACHex(idempotencyKey, s.hmacKeyVersion)
+	keyHMAC := HMACHexWithSecret(idempotencyKey, s.hmacKeySecret, s.hmacKeyVersion)
 
 	orgID := appctx.OrgID(ctx)
 	requestedBy := appctx.UserID(ctx)
@@ -205,7 +225,7 @@ func (s *Service) Generate(ctx context.Context, req *GenerateRequest, idempotenc
 			Format:            req.Format,
 			NormalizedFilters: filterBytes,
 			FiltersHash:       HashFilters(filterBytes),
-			ScopeSnapshot:     []byte(scope.String()),
+			ScopeSnapshot:     mustScopeJSON(scope),
 			ScopeHash:         HashFilters([]byte(scope.String())),
 			Priority:          0,
 			AvailableAt:       s.now().UTC(),
@@ -292,6 +312,17 @@ func (s *Service) ListJobs(ctx context.Context, page, limit int) ([]*JobListItem
 	for _, j := range jobs {
 		downloadAvailable := j.Status == StatusSucceeded
 		expiresAt := j.QueuedAt.Add(time.Duration(s.cfg.DefaultRetentionDays) * 24 * time.Hour)
+		rowCount := int64(0)
+		if prov, err := s.repo.GetProvenance(ctx, orgID, j.ID); err == nil {
+			rowCount = prov.RowCount
+		}
+		if artifact, err := s.repo.GetArtifact(ctx, orgID, j.ID, j.Format); err == nil {
+			expiresAt = artifact.ExpiresAt
+			downloadAvailable = j.Status == StatusSucceeded && artifact.Status == ArtifactAvailable &&
+				s.now().UTC().Before(artifact.ExpiresAt)
+		} else {
+			downloadAvailable = false
+		}
 		out = append(out, &JobListItem{
 			JobID:             j.ID.String(),
 			ReportCode:        j.ReportCode,
@@ -301,7 +332,7 @@ func (s *Service) ListJobs(ctx context.Context, page, limit int) ([]*JobListItem
 			CreatedAt:         j.CreatedAt,
 			QueuedAt:          j.QueuedAt,
 			CompletedAt:       completedAtPtr(j),
-			RowCount:          0,
+			RowCount:          rowCount,
 			ExpiresAt:         expiresAt,
 			DownloadAvailable: downloadAvailable,
 		})
@@ -321,6 +352,9 @@ func completedAtPtr(j *Job) *time.Time {
 func (s *Service) GetJobStatus(ctx context.Context, jobID string) (*JobStatus, error) {
 	if !appctx.HasPermission(ctx, constants.ModuleReports, "view") {
 		return nil, errs.Forbidden("reports:view is required")
+	}
+	if !appctx.HasPermission(ctx, constants.ModuleSales, "view") {
+		return nil, errs.Forbidden("sales:view is required")
 	}
 	parsed, err := uuid.Parse(jobID)
 	if err != nil {
@@ -343,6 +377,20 @@ func (s *Service) GetJobStatus(ctx context.Context, jobID string) (*JobStatus, e
 		Progress:          progressFor(j),
 		ExpiresAt:         j.QueuedAt.Add(time.Duration(s.cfg.DefaultRetentionDays) * 24 * time.Hour),
 		DownloadAvailable: j.Status == StatusSucceeded,
+	}
+	if prov, err := s.repo.GetProvenance(ctx, orgID, j.ID); err == nil {
+		st.RowCount = prov.RowCount
+		st.SizeBytes = 0
+		if prov.DataAsOf.Valid {
+			t := prov.DataAsOf.Time
+			st.DataAsOf = &t
+		}
+	}
+	if artifact, err := s.repo.GetArtifact(ctx, orgID, j.ID, j.Format); err == nil {
+		st.ExpiresAt = artifact.ExpiresAt
+		st.SizeBytes = artifact.SizeBytes
+		st.DownloadAvailable = j.Status == StatusSucceeded && artifact.Status == ArtifactAvailable &&
+			s.now().UTC().Before(artifact.ExpiresAt)
 	}
 	if j.StartedAt.Valid {
 		t := j.StartedAt.Time
@@ -387,13 +435,20 @@ func (s *Service) CancelJob(ctx context.Context, jobID string) (*CancelResponse,
 	if !ok {
 		return nil, errs.Conflict("job could not be cancelled; it may already be claimed by a worker")
 	}
-	return &CancelResponse{JobID: j.ID.String(), Status: j.Status}, nil
+	status := StatusCancelled
+	if j.Status == StatusRunning || j.Status == StatusCancelReq {
+		status = StatusCancelReq
+	}
+	return &CancelResponse{JobID: j.ID.String(), Status: status}, nil
 }
 
 // Download authorizes and streams a ready artifact (contract §5.4).
 func (s *Service) Download(ctx context.Context, jobID string) (io.ReadCloser, string, string, int64, error) {
 	if !appctx.HasPermission(ctx, constants.ModuleReports, "view") {
 		return nil, "", "", 0, errs.Forbidden("reports:view is required")
+	}
+	if !appctx.HasPermission(ctx, constants.ModuleSales, "view") {
+		return nil, "", "", 0, errs.Forbidden("sales:view is required")
 	}
 	parsed, err := uuid.Parse(jobID)
 	if err != nil {
@@ -418,6 +473,11 @@ func (s *Service) Download(ctx context.Context, jobID string) (io.ReadCloser, st
 	if s.now().UTC().After(a.ExpiresAt) {
 		return nil, "", "", 0, errs.Business("", "artifact has expired")
 	}
+	if _, err := s.storage.Verify(ctx, storage.ObjectRef{Namespace: a.StorageProvider, Key: a.StorageObjectKey},
+		a.ChecksumSHA256, a.SizeBytes); err != nil {
+		_ = s.repo.MarkArtifactStatus(ctx, orgID, j.ID, j.Format, ArtifactCorrupt)
+		return nil, "", "", 0, errs.Business("", "artifact integrity check failed")
+	}
 	rc, info, err := s.storage.Get(ctx, storage.ObjectRef{Namespace: a.StorageProvider, Key: a.StorageObjectKey})
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -435,12 +495,15 @@ func (s *Service) Download(ctx context.Context, jobID string) (io.ReadCloser, st
 
 // Execute is the worker entry point for a report generation job. It claims,
 // reauthorizes, extracts, renders, uploads and finalizes (contract §9.2, §10.2).
-func (s *Service) Execute(ctx context.Context, jobID string) error {
+func (s *Service) Execute(ctx context.Context, organizationID, jobID string) error {
 	parsed, err := uuid.Parse(jobID)
 	if err != nil {
 		return errs.Validation("invalid job id", errs.FieldError{Field: "job_id", Rule: "uuid"})
 	}
-	orgID := appctx.OrgID(ctx)
+	orgID, err := uuid.Parse(organizationID)
+	if err != nil {
+		return errs.Validation("invalid organization id", errs.FieldError{Field: "organization_id", Rule: "uuid"})
+	}
 	j, err := s.repo.GetJobByID(ctx, orgID, parsed)
 	if err != nil {
 		return err
@@ -471,6 +534,15 @@ func (s *Service) Execute(ctx context.Context, jobID string) error {
 		return err
 	}
 	attempt.LeaseGeneration = claimed.LeaseGeneration
+
+	current, cerr := s.repo.GetJobByID(ctx, orgID, j.ID)
+	if cerr == nil && current.Status == StatusCancelReq {
+		if err := s.repo.MarkJobCancelled(ctx, orgID, j.ID, claimed.LeaseGeneration, s.now().UTC()); err != nil {
+			return err
+		}
+		attempt.OutcomeClass = "cancelled"
+		return nil
+	}
 
 	// Reauthorize: org + requester still active (stored scope is provenance, not a grant).
 	if err := s.reauthorize(ctx, orgID, j.RequestedBy, claimed.ScopeSnapshot); err != nil {
@@ -514,6 +586,15 @@ func (s *Service) Execute(ctx context.Context, jobID string) error {
 	truncated := len(lines) > s.cfg.MaxExportRows
 	if truncated {
 		lines = lines[:s.cfg.MaxExportRows]
+	}
+
+	current, cerr = s.repo.GetJobByID(ctx, orgID, j.ID)
+	if cerr == nil && current.Status == StatusCancelReq {
+		if err := s.repo.MarkJobCancelled(ctx, orgID, j.ID, claimed.LeaseGeneration, s.now().UTC()); err != nil {
+			return err
+		}
+		attempt.OutcomeClass = "cancelled"
+		return nil
 	}
 
 	// Render CSV into a bounded buffer.
@@ -637,7 +718,81 @@ func (s *Service) reauthorize(ctx context.Context, orgID, requesterID uuid.UUID,
 	if !reqActive {
 		return errs.Forbidden("requester is not active")
 	}
-	_ = scopeSnapshot
+	var canExport, canSalesView bool
+	err = s.repo.db.FromCtx(ctx).QueryRow(ctx, `
+		SELECT
+		  EXISTS (
+		    SELECT 1 FROM user_roles ur
+		    JOIN role_permissions rp ON rp.role_id = ur.role_id
+		    JOIN permissions p ON p.id = rp.permission_id
+		    JOIN roles r ON r.id = ur.role_id
+		    WHERE ur.user_id = $1
+		      AND r.is_active = true AND r.deleted_at IS NULL
+		      AND p.module = 'reports' AND p.action = 'export'
+		      AND p.deleted_at IS NULL
+		      AND (ur.expires_at IS NULL OR ur.expires_at > now())
+		  ),
+		  EXISTS (
+		    SELECT 1 FROM user_roles ur
+		    JOIN role_permissions rp ON rp.role_id = ur.role_id
+		    JOIN permissions p ON p.id = rp.permission_id
+		    JOIN roles r ON r.id = ur.role_id
+		    WHERE ur.user_id = $1
+		      AND r.is_active = true AND r.deleted_at IS NULL
+		      AND p.module = 'sales' AND p.action = 'view'
+		      AND p.deleted_at IS NULL
+		      AND (ur.expires_at IS NULL OR ur.expires_at > now())
+		  )`, requesterID).Scan(&canExport, &canSalesView)
+	if err != nil {
+		return errs.DatabaseError(err)
+	}
+	if !canExport || !canSalesView {
+		return errs.Forbidden("current report or source permission was revoked")
+	}
+
+	var snapshot struct {
+		BranchIDs []uuid.UUID `json:"branch_ids"`
+		OrgWide   bool        `json:"org_wide"`
+	}
+	if err := json.Unmarshal(scopeSnapshot, &snapshot); err != nil {
+		return errs.Forbidden("invalid stored report scope")
+	}
+	var assigned []uuid.UUID
+	rows, err := s.repo.db.FromCtx(ctx).Query(ctx, `
+		SELECT branch_id FROM user_branch_assignments
+		WHERE user_id = $1 AND organization_id = $2`, requesterID, orgID)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err == nil {
+				assigned = append(assigned, id)
+			}
+		}
+	}
+	if len(assigned) > 0 && len(snapshot.BranchIDs) == 0 && !snapshot.OrgWide {
+		return errs.Forbidden("stored report scope is not valid")
+	}
+	if len(assigned) > 0 {
+		allowed := make(map[uuid.UUID]struct{}, len(assigned))
+		for _, id := range assigned {
+			allowed[id] = struct{}{}
+		}
+		if snapshot.OrgWide {
+			snapshot.OrgWide = false
+			snapshot.BranchIDs = assigned
+		} else {
+			intersected := make([]uuid.UUID, 0)
+			for _, id := range snapshot.BranchIDs {
+				if _, ok := allowed[id]; ok {
+					intersected = append(intersected, id)
+				}
+			}
+			if len(intersected) == 0 {
+				return errs.Forbidden("current branch scope does not allow this report")
+			}
+		}
+	}
 	return nil
 }
 
@@ -656,6 +811,14 @@ func str(u *uuid.UUID) string {
 		return ""
 	}
 	return u.String()
+}
+
+func mustScopeJSON(scope ReadScope) []byte {
+	b, err := scope.JSON()
+	if err != nil {
+		return []byte(`{"organization_id":"","branch_ids":[],"org_wide":false}`)
+	}
+	return b
 }
 
 func sha256Sum(b []byte) []byte {
