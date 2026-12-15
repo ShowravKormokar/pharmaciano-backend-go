@@ -22,6 +22,8 @@ const (
 var auditSensitiveExact = map[string]struct{}{
 	"pin": {}, "cvv": {}, "cvc": {}, "cvv2": {}, "otp": {},
 	"ssn": {}, "mfa": {}, "totp": {}, "code": {},
+	"name": {}, "phone": {}, "email": {}, "address": {}, "city": {},
+	"date_of_birth": {}, "blood_group": {}, "notes": {}, "evidence": {},
 }
 
 // auditSensitiveContains are redacted when the field name contains any of them. These are distinctive enough that a substring match is safe.
