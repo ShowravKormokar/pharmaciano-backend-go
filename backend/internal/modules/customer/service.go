@@ -1,4 +1,4 @@
-﻿package customer
+package customer
 
 import (
 	"context"
@@ -49,41 +49,93 @@ func mapWriteErr(err error) error {
 	return errs.DatabaseError(err)
 }
 
-// generateCode generates a simple customer code (e.g., CUST-XXXXXX).
-// For production, should use a sequence/table-based generator as per contract.
-func generateCode() string {
-	// Simple implementation; in practice use DB sequence
-	return "CUST-" + strings.ToUpper(uuid.New().String()[:8])
+func normalizePhone(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	s := strings.TrimSpace(*v)
+	s = strings.Join(strings.Fields(s), "")
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func normalizeEmail(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	s := strings.ToLower(strings.TrimSpace(*v))
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func trimOptional(v *string, max int) *string {
+	if v == nil {
+		return nil
+	}
+	s := strings.TrimSpace(*v)
+	if s == "" {
+		return nil
+	}
+	if len(s) > max {
+		s = s[:max]
+	}
+	return &s
 }
 
 // Create creates a customer with initial branch visibility.
 func (s *Service) Create(ctx context.Context, req *CreateCustomerRequest) (*Customer, error) {
 	orgID := appctx.OrgID(ctx)
 	actorID := appctx.UserID(ctx)
+	if orgID == uuid.Nil || actorID == uuid.Nil {
+		return nil, errs.Forbidden("authenticated organization and actor context required")
+	}
+
+	assigned, orgWide := appctx.BranchScope(ctx)
+	for _, id := range req.BranchIDs {
+		if uuid.Nil == id {
+			return nil, errs.Validation("invalid branch visibility")
+		}
+		if !orgWide {
+			allowed := false
+			for _, assignedID := range assigned {
+				if id == assignedID {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return nil, errs.Forbidden("branch is outside the caller's authorized scope")
+			}
+		}
+	}
 
 	c := &Customer{
 		OrganizationID: orgID,
 		Name:           strings.TrimSpace(req.Name),
-		Phone:          req.Phone,
-		Email:          req.Email,
-		Address:        req.Address,
-		City:           req.City,
-		DateOfBirth:    req.DateOfBirth,
-		Gender:         req.Gender,
-		BloodGroup:     req.BloodGroup,
-		LoyaltyPoints:  0,
-		CreditLimit:    0,
-		CurrentDue:     0,
-		Notes:          req.Notes,
+		Phone:          normalizePhone(req.Phone),
+		Email:          normalizeEmail(req.Email),
+		Address:        trimOptional(req.Address, 255),
+		City:           trimOptional(req.City, 100),
 		IsActive:       true,
 	}
 
-	// Generate code
-	code := generateCode()
-	c.Code = &code
-
 	var out *Customer
 	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+		if err := s.repo.ValidateBranchIDs(ctx, orgID, req.BranchIDs); err != nil {
+			if errors.Is(err, ErrForbidden) {
+				return errs.Forbidden("one or more branches are outside the organization")
+			}
+			return errs.DatabaseError(err)
+		}
+		code, err := s.repo.NextCode(ctx, orgID)
+		if err != nil {
+			return mapWriteErr(err)
+		}
+		c.Code = &code
 		created, err := s.repo.Insert(ctx, c)
 		if err != nil {
 			return mapWriteErr(err)
@@ -104,8 +156,8 @@ func (s *Service) Create(ctx context.Context, req *CreateCustomerRequest) (*Cust
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Customer, error) {
 	orgID := appctx.OrgID(ctx)
 	branchIDs := appctx.BranchIDs(ctx)
-	if len(branchIDs) == 0 {
-		return nil, errs.Forbidden("no branch access")
+	if orgID == uuid.Nil {
+		return nil, errs.Forbidden("organization context required")
 	}
 
 	c, err := s.repo.FindByID(ctx, orgID, id)
@@ -113,12 +165,15 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Customer, error) {
 		return nil, mapReadErr(err)
 	}
 
-	visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
-	if err != nil {
-		return nil, errs.DatabaseError(err)
-	}
-	if !visible {
-		return nil, errs.NotFound("customer")
+	_, orgWide := appctx.BranchScope(ctx)
+	if !orgWide {
+		visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
+		if err != nil {
+			return nil, errs.DatabaseError(err)
+		}
+		if !visible {
+			return nil, errs.NotFound("customer")
+		}
 	}
 
 	return c, nil
@@ -128,8 +183,27 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Customer, error) {
 func (s *Service) List(ctx context.Context, q *ListCustomersQuery) ([]*Customer, pagination.Meta, error) {
 	orgID := appctx.OrgID(ctx)
 	branchIDs := appctx.BranchIDs(ctx)
-	if len(branchIDs) == 0 {
-		return []*Customer{}, pagination.Meta{}, nil
+	if q.MinDue != nil {
+		return nil, pagination.Meta{}, errs.Forbidden("min_due is ledger-owned and requires a ledger:something scoped query")
+	}
+	_, orgWide := appctx.BranchScope(ctx)
+	if !orgWide && q.BranchID != nil {
+		allowed := false
+		for _, id := range branchIDs {
+			if id == *q.BranchID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, pagination.Meta{}, errs.Forbidden("branch is outside the caller's authorized scope")
+		}
+		branchIDs = []uuid.UUID{*q.BranchID}
+	} else if orgWide && q.BranchID != nil {
+		if err := s.repo.ValidateBranchIDs(ctx, orgID, []uuid.UUID{*q.BranchID}); err != nil {
+			return nil, pagination.Meta{}, errs.Forbidden("branch is outside the organization")
+		}
+		branchIDs = []uuid.UUID{*q.BranchID}
 	}
 
 	q.Offset.Normalize()
@@ -148,9 +222,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, req *UpdateCustomerR
 
 	orgID := appctx.OrgID(ctx)
 	branchIDs := appctx.BranchIDs(ctx)
-	if len(branchIDs) == 0 {
-		return nil, errs.Forbidden("no branch access")
-	}
+	_, orgWide := appctx.BranchScope(ctx)
 
 	var out *Customer
 	err := s.db.WithTx(ctx, func(ctx context.Context) error {
@@ -158,40 +230,31 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, req *UpdateCustomerR
 		if err != nil {
 			return mapReadErr(err)
 		}
-		visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
-		if err != nil {
-			return errs.DatabaseError(err)
+		if !orgWide {
+			visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
+			if err != nil {
+				return errs.DatabaseError(err)
+			}
+			if !visible {
+				return errs.NotFound("customer")
+			}
 		}
-		if !visible {
-			return errs.NotFound("customer")
-		}
+		c.Version = req.ExpectedVersion
 
 		if req.Name != nil {
 			c.Name = strings.TrimSpace(*req.Name)
 		}
 		if req.Phone != nil {
-			c.Phone = req.Phone
+			c.Phone = normalizePhone(req.Phone)
 		}
 		if req.Email != nil {
-			c.Email = req.Email
+			c.Email = normalizeEmail(req.Email)
 		}
 		if req.Address != nil {
-			c.Address = req.Address
+			c.Address = trimOptional(req.Address, 255)
 		}
 		if req.City != nil {
-			c.City = req.City
-		}
-		if req.DateOfBirth != nil {
-			c.DateOfBirth = req.DateOfBirth
-		}
-		if req.Gender != nil {
-			c.Gender = req.Gender
-		}
-		if req.BloodGroup != nil {
-			c.BloodGroup = req.BloodGroup
-		}
-		if req.Notes != nil {
-			c.Notes = req.Notes
+			c.City = trimOptional(req.City, 100)
 		}
 
 		saved, err := s.repo.Update(ctx, orgID, c)
@@ -211,20 +274,20 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, req *UpdateCustomerR
 func (s *Service) Archive(ctx context.Context, id uuid.UUID, req *ArchiveRequest) error {
 	orgID := appctx.OrgID(ctx)
 	branchIDs := appctx.BranchIDs(ctx)
-	if len(branchIDs) == 0 {
-		return errs.Forbidden("no branch access")
-	}
+	_, orgWide := appctx.BranchScope(ctx)
 
 	return s.db.WithTx(ctx, func(ctx context.Context) error {
 		if _, err := s.repo.FindByIDForUpdate(ctx, orgID, id); err != nil {
 			return mapReadErr(err)
 		}
-		visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
-		if err != nil {
-			return errs.DatabaseError(err)
-		}
-		if !visible {
-			return errs.NotFound("customer")
+		if !orgWide {
+			visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
+			if err != nil {
+				return errs.DatabaseError(err)
+			}
+			if !visible {
+				return errs.NotFound("customer")
+			}
 		}
 
 		ok, err := s.repo.SoftDelete(ctx, orgID, id)
@@ -243,21 +306,21 @@ func (s *Service) AddConsent(ctx context.Context, id uuid.UUID, req *ConsentRequ
 	orgID := appctx.OrgID(ctx)
 	branchIDs := appctx.BranchIDs(ctx)
 	actorID := appctx.UserID(ctx)
-	if len(branchIDs) == 0 {
-		return nil, errs.Forbidden("no branch access")
-	}
+	_, orgWide := appctx.BranchScope(ctx)
 
 	var out *ConsentItem
 	err := s.db.WithTx(ctx, func(ctx context.Context) error {
 		if _, err := s.repo.FindByIDForUpdate(ctx, orgID, id); err != nil {
 			return mapReadErr(err)
 		}
-		visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
-		if err != nil {
-			return errs.DatabaseError(err)
-		}
-		if !visible {
-			return errs.NotFound("customer")
+		if !orgWide {
+			visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
+			if err != nil {
+				return errs.DatabaseError(err)
+			}
+			if !visible {
+				return errs.NotFound("customer")
+			}
 		}
 
 		item, err := s.repo.InsertConsent(ctx, orgID, id, req.Purpose, req.Channel, req.Decision, &actorID, req.Evidence, req.ExpiresAt)
@@ -277,19 +340,19 @@ func (s *Service) AddConsent(ctx context.Context, id uuid.UUID, req *ConsentRequ
 func (s *Service) ListConsents(ctx context.Context, id uuid.UUID) ([]*ConsentItem, error) {
 	orgID := appctx.OrgID(ctx)
 	branchIDs := appctx.BranchIDs(ctx)
-	if len(branchIDs) == 0 {
-		return nil, errs.Forbidden("no branch access")
-	}
+	_, orgWide := appctx.BranchScope(ctx)
 
 	if _, err := s.repo.FindByID(ctx, orgID, id); err != nil {
 		return nil, mapReadErr(err)
 	}
-	visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
-	if err != nil {
-		return nil, errs.DatabaseError(err)
-	}
-	if !visible {
-		return nil, errs.NotFound("customer")
+	if !orgWide {
+		visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
+		if err != nil {
+			return nil, errs.DatabaseError(err)
+		}
+		if !visible {
+			return nil, errs.NotFound("customer")
+		}
 	}
 
 	items, err := s.repo.ListConsents(ctx, orgID, id, 50)
@@ -303,19 +366,19 @@ func (s *Service) ListConsents(ctx context.Context, id uuid.UUID) ([]*ConsentIte
 func (s *Service) GetBranchVisibility(ctx context.Context, id uuid.UUID) ([]BranchVisibilityItem, error) {
 	orgID := appctx.OrgID(ctx)
 	branchIDs := appctx.BranchIDs(ctx)
-	if len(branchIDs) == 0 {
-		return nil, errs.Forbidden("no branch access")
-	}
+	_, orgWide := appctx.BranchScope(ctx)
 
 	if _, err := s.repo.FindByID(ctx, orgID, id); err != nil {
 		return nil, mapReadErr(err)
 	}
-	visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
-	if err != nil {
-		return nil, errs.DatabaseError(err)
-	}
-	if !visible {
-		return nil, errs.NotFound("customer")
+	if !orgWide {
+		visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
+		if err != nil {
+			return nil, errs.DatabaseError(err)
+		}
+		if !visible {
+			return nil, errs.NotFound("customer")
+		}
 	}
 
 	bids, err := s.repo.GetBranchVisibility(ctx, orgID, id)
@@ -335,8 +398,20 @@ func (s *Service) GrantBranchVisibility(ctx context.Context, id uuid.UUID, req *
 	orgID := appctx.OrgID(ctx)
 	branchIDs := appctx.BranchIDs(ctx)
 	actorID := appctx.UserID(ctx)
-	if len(branchIDs) == 0 {
-		return errs.Forbidden("no branch access")
+	assigned, orgWide := appctx.BranchScope(ctx)
+	if !orgWide {
+		for _, id := range req.BranchIDs {
+			allowed := false
+			for _, assignedID := range assigned {
+				if id == assignedID {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return errs.Forbidden("branch is outside the caller's authorized scope")
+			}
+		}
 	}
 
 	return s.db.WithTx(ctx, func(ctx context.Context) error {
@@ -344,12 +419,20 @@ func (s *Service) GrantBranchVisibility(ctx context.Context, id uuid.UUID, req *
 			return mapReadErr(err)
 		}
 		// Caller must have visibility to the customer to grant visibility
-		visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
-		if err != nil {
-			return errs.DatabaseError(err)
+		if !orgWide {
+			visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
+			if err != nil {
+				return errs.DatabaseError(err)
+			}
+			if !visible {
+				return errs.NotFound("customer")
+			}
 		}
-		if !visible {
-			return errs.NotFound("customer")
+		if err := s.repo.ValidateBranchIDs(ctx, orgID, req.BranchIDs); err != nil {
+			if errors.Is(err, ErrForbidden) {
+				return errs.Forbidden("one or more branches are outside the organization")
+			}
+			return errs.DatabaseError(err)
 		}
 
 		if err := s.repo.AddBranchVisibility(ctx, orgID, id, req.BranchIDs, &actorID); err != nil {
@@ -363,20 +446,40 @@ func (s *Service) GrantBranchVisibility(ctx context.Context, id uuid.UUID, req *
 func (s *Service) RevokeBranchVisibility(ctx context.Context, id uuid.UUID, req *RevokeBranchVisibilityRequest) error {
 	orgID := appctx.OrgID(ctx)
 	branchIDs := appctx.BranchIDs(ctx)
-	if len(branchIDs) == 0 {
-		return errs.Forbidden("no branch access")
+	assigned, orgWide := appctx.BranchScope(ctx)
+	if !orgWide {
+		for _, id := range req.BranchIDs {
+			allowed := false
+			for _, assignedID := range assigned {
+				if id == assignedID {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return errs.Forbidden("branch is outside the caller's authorized scope")
+			}
+		}
 	}
 
 	return s.db.WithTx(ctx, func(ctx context.Context) error {
 		if _, err := s.repo.FindByIDForUpdate(ctx, orgID, id); err != nil {
 			return mapReadErr(err)
 		}
-		visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
-		if err != nil {
-			return errs.DatabaseError(err)
+		if !orgWide {
+			visible, err := s.repo.HasBranchVisibility(ctx, orgID, id, branchIDs)
+			if err != nil {
+				return errs.DatabaseError(err)
+			}
+			if !visible {
+				return errs.NotFound("customer")
+			}
 		}
-		if !visible {
-			return errs.NotFound("customer")
+		if err := s.repo.ValidateBranchIDs(ctx, orgID, req.BranchIDs); err != nil {
+			if errors.Is(err, ErrForbidden) {
+				return errs.Forbidden("one or more branches are outside the organization")
+			}
+			return errs.DatabaseError(err)
 		}
 
 		if err := s.repo.RemoveBranchVisibility(ctx, orgID, id, req.BranchIDs); err != nil {
