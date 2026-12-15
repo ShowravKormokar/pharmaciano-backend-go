@@ -1,6 +1,9 @@
-﻿package customer
+package customer
 
 import (
+	"encoding/json"
+	"io"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -10,6 +13,41 @@ import (
 	"backend/internal/platform/db"
 	"backend/internal/platform/validator"
 )
+
+func bindStrictJSON(c *gin.Context, v *validator.Validator, dst any) error {
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return errs.Validation("request body is not valid JSON").WithCause(err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return errs.Validation("request body must contain a single JSON object")
+	}
+	return httpx.Validate(v, dst)
+}
+
+func toDetail(c *Customer) DetailResponse {
+	if c == nil {
+		return DetailResponse{}
+	}
+	return DetailResponse{
+		ID: c.ID, OrganizationID: c.OrganizationID, Code: c.Code, Name: c.Name,
+		Phone: c.Phone, Email: c.Email, Address: c.Address, City: c.City,
+		IsActive: c.IsActive, Version: c.Version,
+		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, DeletedAt: c.DeletedAt,
+	}
+}
+
+func toListItem(c *Customer) ListItem {
+	if c == nil {
+		return ListItem{}
+	}
+	return ListItem{
+		ID: c.ID, OrganizationID: c.OrganizationID, Code: c.Code, Name: c.Name,
+		City: c.City, IsActive: c.IsActive,
+		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+	}
+}
 
 // Handler is the HTTP edge of the customer module.
 type Handler struct {
@@ -40,7 +78,7 @@ func parseIDParam(c *gin.Context, key string) (uuid.UUID, error) {
 // Create handles POST /api/v1/customers.
 func (h *Handler) Create(c *gin.Context) {
 	var req CreateCustomerRequest
-	if err := httpx.BindJSON(c, h.val, &req); err != nil {
+	if err := bindStrictJSON(c, h.val, &req); err != nil {
 		httpx.Error(c, h.log, err)
 		return
 	}
@@ -49,7 +87,7 @@ func (h *Handler) Create(c *gin.Context) {
 		httpx.Error(c, h.log, err)
 		return
 	}
-	httpx.Created(c, cust)
+	httpx.Created(c, toDetail(cust))
 }
 
 // List handles GET /api/v1/customers.
@@ -64,7 +102,11 @@ func (h *Handler) List(c *gin.Context) {
 		httpx.Error(c, h.log, err)
 		return
 	}
-	httpx.List(c, items, meta)
+	projections := make([]ListItem, 0, len(items))
+	for _, item := range items {
+		projections = append(projections, toListItem(item))
+	}
+	httpx.List(c, projections, meta)
 }
 
 // Get handles GET /api/v1/customers/{id}.
@@ -79,7 +121,7 @@ func (h *Handler) Get(c *gin.Context) {
 		httpx.Error(c, h.log, err)
 		return
 	}
-	httpx.OK(c, cust)
+	httpx.OK(c, toDetail(cust))
 }
 
 // Update handles PATCH /api/v1/customers/{id}.
@@ -90,7 +132,7 @@ func (h *Handler) Update(c *gin.Context) {
 		return
 	}
 	var req UpdateCustomerRequest
-	if err := httpx.BindJSON(c, h.val, &req); err != nil {
+	if err := bindStrictJSON(c, h.val, &req); err != nil {
 		httpx.Error(c, h.log, err)
 		return
 	}
@@ -99,7 +141,7 @@ func (h *Handler) Update(c *gin.Context) {
 		httpx.Error(c, h.log, err)
 		return
 	}
-	httpx.OK(c, cust)
+	httpx.OK(c, toDetail(cust))
 }
 
 // Archive handles DELETE /api/v1/customers/{id}.
@@ -141,7 +183,7 @@ func (h *Handler) AddConsent(c *gin.Context) {
 		return
 	}
 	var req ConsentRequest
-	if err := httpx.BindJSON(c, h.val, &req); err != nil {
+	if err := bindStrictJSON(c, h.val, &req); err != nil {
 		httpx.Error(c, h.log, err)
 		return
 	}
@@ -176,7 +218,7 @@ func (h *Handler) GrantBranchVisibility(c *gin.Context) {
 		return
 	}
 	var req GrantBranchVisibilityRequest
-	if err := httpx.BindJSON(c, h.val, &req); err != nil {
+	if err := bindStrictJSON(c, h.val, &req); err != nil {
 		httpx.Error(c, h.log, err)
 		return
 	}
@@ -195,7 +237,7 @@ func (h *Handler) RevokeBranchVisibility(c *gin.Context) {
 		return
 	}
 	var req RevokeBranchVisibilityRequest
-	if err := httpx.BindJSON(c, h.val, &req); err != nil {
+	if err := bindStrictJSON(c, h.val, &req); err != nil {
 		httpx.Error(c, h.log, err)
 		return
 	}
