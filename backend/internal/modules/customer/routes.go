@@ -1,4 +1,4 @@
-﻿package customer
+package customer
 
 import (
 	"github.com/gin-gonic/gin"
@@ -12,7 +12,8 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, mw *middleware.Middleware)
 
 	read := func(action string, handler gin.HandlerFunc) []gin.HandlerFunc {
 		return append([]gin.HandlerFunc{mw.RateLimit("auth_read")},
-			append(mw.Protected("customers", action), handler)...)
+			append(mw.Protected("customers", action),
+				mw.AuditRead(), handler)...)
 	}
 	write := func(action string, handler gin.HandlerFunc) []gin.HandlerFunc {
 		return append([]gin.HandlerFunc{mw.RateLimit("auth_write")},
