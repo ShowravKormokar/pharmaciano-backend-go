@@ -1,4 +1,4 @@
-﻿package customer
+package customer
 
 import (
 	"backend/pkg/pagination"
@@ -20,12 +20,8 @@ type CreateCustomerRequest struct {
 	Email *string `json:"email" validate:"omitempty,email,max=255"`
 
 	// Optional profile fields (only collect if justified by approved workflow)
-	Address     *string    `json:"address"      validate:"omitempty,max=255"`
-	City        *string    `json:"city"         validate:"omitempty,max=100"`
-	DateOfBirth *time.Time `json:"date_of_birth"`
-	Gender      *string    `json:"gender"       validate:"omitempty,oneof=male female other unknown"`
-	BloodGroup  *string    `json:"blood_group"  validate:"omitempty,max=10"`
-	Notes       *string    `json:"notes"        validate:"omitempty,max=1000"`
+	Address *string `json:"address" validate:"omitempty,max=255"`
+	City    *string `json:"city"    validate:"omitempty,max=100"`
 
 	// Branch visibility for the created customer. At least one branch must be
 	// provided and must be within the caller's authorized branch set.
@@ -38,28 +34,18 @@ type CreateCustomerRequest struct {
 // current_due), loyalty points, organization ownership, code, branch grants and
 // consent history are never client-writable.
 type UpdateCustomerRequest struct {
-	Name    *string `json:"name"    validate:"omitempty,min=1,max=160"`
-	Phone   *string `json:"phone"   validate:"omitempty,max=30"`
-	Email   *string `json:"email"   validate:"omitempty,email,max=255"`
-	Address *string `json:"address" validate:"omitempty,max=255"`
-	City    *string `json:"city"    validate:"omitempty,max=100"`
-
-	DateOfBirth *time.Time `json:"date_of_birth"`
-	Gender      *string    `json:"gender"       validate:"omitempty,oneof=male female other unknown"`
-	BloodGroup  *string    `json:"blood_group"  validate:"omitempty,max=10"`
-	Notes       *string    `json:"notes"        validate:"omitempty,max=1000"`
-
-	// Optimistic concurrency token if the repository exposes one. The service
-	// will enforce it against the current record version.
-	Version *int64 `json:"version" validate:"omitempty"`
+	Name            *string `json:"name"    validate:"omitempty,min=1,max=160"`
+	Phone           *string `json:"phone"   validate:"omitempty,max=30"`
+	Email           *string `json:"email"   validate:"omitempty,email,max=255"`
+	Address         *string `json:"address" validate:"omitempty,max=255"`
+	City            *string `json:"city"    validate:"omitempty,max=100"`
+	ExpectedVersion int64   `json:"expected_version" validate:"required,gte=1"`
 }
 
 // IsEmpty reports whether the PATCH carries no changes.
 func (r UpdateCustomerRequest) IsEmpty() bool {
 	return r.Name == nil && r.Phone == nil && r.Email == nil &&
-		r.Address == nil && r.City == nil && r.DateOfBirth == nil &&
-		r.Gender == nil && r.BloodGroup == nil && r.Notes == nil &&
-		r.Version == nil
+		r.Address == nil && r.City == nil
 }
 
 // ListCustomersQuery binds GET /api/v1/customers query parameters.
@@ -106,15 +92,8 @@ type DetailResponse struct {
 	Email          *string    `json:"email,omitempty"`
 	Address        *string    `json:"address,omitempty"`
 	City           *string    `json:"city,omitempty"`
-	DateOfBirth    *time.Time `json:"date_of_birth,omitempty"`
-	Gender         *string    `json:"gender,omitempty"`
-	BloodGroup     *string    `json:"blood_group,omitempty"`
-	LoyaltyPoints  int        `json:"loyalty_points"`
-	CreditLimit    *float64   `json:"credit_limit,omitempty"`
-	CurrentDue     *float64   `json:"current_due,omitempty"`
-	Currency       *string    `json:"currency,omitempty"`
-	Notes          *string    `json:"notes,omitempty"`
 	IsActive       bool       `json:"is_active"`
+	Version        int64      `json:"version"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 	DeletedAt      *time.Time `json:"deleted_at,omitempty"`
@@ -141,8 +120,8 @@ type RevokeBranchVisibilityRequest struct {
 // ConsentRequest is the body of POST /api/v1/customers/{id}/consents.
 // Consent is append-only; a new record is created for each grant/withdrawal.
 type ConsentRequest struct {
-	Purpose   string     `json:"purpose"  validate:"required,max=50"`
-	Channel   string     `json:"channel"  validate:"required,max=50"`
+	Purpose   string     `json:"purpose"  validate:"required,oneof=service marketing privacy"`
+	Channel   string     `json:"channel"  validate:"required,oneof=phone sms email push"`
 	Decision  string     `json:"decision" validate:"required,oneof=granted withdrawn"`
 	ExpiresAt *time.Time `json:"expires_at"`
 	Evidence  *string    `json:"evidence" validate:"omitempty,max=255"`
