@@ -1,4 +1,4 @@
-﻿package customer
+package customer
 
 import (
 	"context"
@@ -34,17 +34,59 @@ func NewRepository(database *db.DB) *Repository {
 	return &Repository{db: database}
 }
 
-const customerColumns = `id, organization_id, code, name, phone, email, address, city, 
-	date_of_birth, gender, blood_group, loyalty_points, credit_limit, current_due, 
-	notes, is_active, created_at, updated_at, deleted_at`
+// NextCode generates the next server-owned code in the organization.
+func (r *Repository) NextCode(ctx context.Context, orgID uuid.UUID) (string, error) {
+	var value int64
+	err := r.db.FromCtx(ctx).QueryRow(ctx, `
+		INSERT INTO customer_code_counters (organization_id, last_value)
+		VALUES ($1, 1)
+		ON CONFLICT (organization_id) DO UPDATE
+		SET last_value = customer_code_counters.last_value + 1,
+		    updated_at = now()
+		RETURNING last_value`, orgID).Scan(&value)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("CUST-%08d", value), nil
+}
+
+// ValidateBranchIDs verifies every branch belongs to the organization and is active.
+func (r *Repository) ValidateBranchIDs(ctx context.Context, orgID uuid.UUID, branchIDs []uuid.UUID) error {
+	unique := make(map[uuid.UUID]struct{}, len(branchIDs))
+	for _, id := range branchIDs {
+		unique[id] = struct{}{}
+	}
+	if len(unique) == 0 {
+		return ErrForbidden
+	}
+	ids := make([]uuid.UUID, 0, len(unique))
+	for id := range unique {
+		ids = append(ids, id)
+	}
+	var count int
+	err := r.db.FromCtx(ctx).QueryRow(ctx, `
+		SELECT COUNT(*) FROM branches
+		WHERE organization_id = $1 AND id = ANY($2)
+		  AND deleted_at IS NULL AND is_active = true`,
+		orgID, ids).Scan(&count)
+	if err != nil {
+		return err
+	}
+	if count != len(ids) {
+		return ErrForbidden
+	}
+	return nil
+}
+
+const customerColumns = `id, organization_id, code, name, phone, email, address, city,
+	is_active, created_at, updated_at, deleted_at, version`
 
 func scanCustomer(row pgx.Row) (*Customer, error) {
 	var c Customer
 	if err := row.Scan(
 		&c.ID, &c.OrganizationID, &c.Code, &c.Name, &c.Phone, &c.Email,
-		&c.Address, &c.City, &c.DateOfBirth, &c.Gender, &c.BloodGroup,
-		&c.LoyaltyPoints, &c.CreditLimit, &c.CurrentDue, &c.Notes,
-		&c.IsActive, &c.CreatedAt, &c.UpdatedAt, &c.DeletedAt,
+		&c.Address, &c.City,
+		&c.IsActive, &c.CreatedAt, &c.UpdatedAt, &c.DeletedAt, &c.Version,
 	); err != nil {
 		return nil, err
 	}
@@ -57,15 +99,13 @@ func scanCustomer(row pgx.Row) (*Customer, error) {
 func (r *Repository) Insert(ctx context.Context, c *Customer) (*Customer, error) {
 	const q = `INSERT INTO customers (
 			organization_id, code, name, phone, email, address, city,
-			date_of_birth, gender, blood_group, loyalty_points, 
-			credit_limit, current_due, notes, is_active
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+			is_active
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 		RETURNING ` + customerColumns
 
 	row := r.db.FromCtx(ctx).QueryRow(ctx, q,
 		c.OrganizationID, c.Code, c.Name, c.Phone, c.Email, c.Address, c.City,
-		c.DateOfBirth, c.Gender, c.BloodGroup, c.LoyaltyPoints,
-		c.CreditLimit, c.CurrentDue, c.Notes, c.IsActive,
+		c.IsActive,
 	)
 
 	res, err := scanCustomer(row)
@@ -120,23 +160,21 @@ func (r *Repository) Update(ctx context.Context, orgID uuid.UUID, c *Customer) (
 			email = $5,
 			address = $6,
 			city = $7,
-			date_of_birth = $8,
-			gender = $9,
-			blood_group = $10,
-			notes = $11,
-			updated_at = now()
+			updated_at = now(),
+			version = version + 1
 		WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL
+		  AND version = $8
 		RETURNING ` + customerColumns
 
 	row := r.db.FromCtx(ctx).QueryRow(ctx, q,
 		c.ID, orgID, c.Name, c.Phone, c.Email, c.Address, c.City,
-		c.DateOfBirth, c.Gender, c.BloodGroup, c.Notes,
+		c.Version,
 	)
 
 	res, err := scanCustomer(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
+			return nil, ErrConflict
 		}
 		return nil, err
 	}
@@ -146,7 +184,7 @@ func (r *Repository) Update(ctx context.Context, orgID uuid.UUID, c *Customer) (
 // SoftDelete archives a customer (soft delete) within orgID.
 // Returns true if a row was affected. Does not cascade delete posted references.
 func (r *Repository) SoftDelete(ctx context.Context, orgID, id uuid.UUID) (bool, error) {
-	const q = `UPDATE customers SET deleted_at = now(), updated_at = now()
+	const q = `UPDATE customers SET deleted_at = now(), is_active = false, updated_at = now(), version = version + 1
 		WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL`
 
 	tag, err := r.db.FromCtx(ctx).Exec(ctx, q, id, orgID)
@@ -158,7 +196,7 @@ func (r *Repository) SoftDelete(ctx context.Context, orgID, id uuid.UUID) (bool,
 
 // Reactivate reactivates an archived customer within orgID.
 func (r *Repository) Reactivate(ctx context.Context, orgID, id uuid.UUID) (*Customer, error) {
-	const q = `UPDATE customers SET deleted_at = NULL, updated_at = now()
+	const q = `UPDATE customers SET deleted_at = NULL, is_active = true, updated_at = now(), version = version + 1
 		WHERE id = $1 AND organization_id = $2 AND deleted_at IS NOT NULL
 		RETURNING ` + customerColumns
 
@@ -177,16 +215,12 @@ func (r *Repository) Reactivate(ctx context.Context, orgID, id uuid.UUID) (*Cust
 // Branch visibility is enforced via customer_branch_visibility join.
 // q searches name, phone, email (case-insensitive). Results are paginated.
 func (r *Repository) List(ctx context.Context, orgID uuid.UUID, branchIDs []uuid.UUID, q string, isActive *bool, p pagination.Offset) ([]*Customer, int64, error) {
-	if len(branchIDs) == 0 {
-		return []*Customer{}, 0, nil
-	}
-
 	p.Normalize()
 
 	var (
-		args     []any
-		clauses  []string
-		idx      = 1
+		args    []any
+		clauses []string
+		idx     = 1
 	)
 
 	clauses = append(clauses, `c.organization_id = $`+fmt.Sprint(idx))
@@ -194,14 +228,16 @@ func (r *Repository) List(ctx context.Context, orgID uuid.UUID, branchIDs []uuid
 	idx++
 
 	clauses = append(clauses, `c.deleted_at IS NULL`)
-	clauses = append(clauses, `EXISTS (
-		SELECT 1 FROM customer_branch_visibility cbv 
-		WHERE cbv.customer_id = c.id 
-		AND cbv.organization_id = c.organization_id 
-		AND cbv.branch_id = ANY($`+fmt.Sprint(idx)+`)
-	)`)
-	args = append(args, branchIDs)
-	idx++
+	if len(branchIDs) > 0 {
+		clauses = append(clauses, `EXISTS (
+			SELECT 1 FROM customer_branch_visibility cbv
+			WHERE cbv.customer_id = c.id
+			AND cbv.organization_id = c.organization_id
+			AND cbv.branch_id = ANY($`+fmt.Sprint(idx)+`)
+		)`)
+		args = append(args, branchIDs)
+		idx++
+	}
 
 	if isActive != nil {
 		clauses = append(clauses, `c.is_active = $`+fmt.Sprint(idx))
@@ -249,9 +285,8 @@ func (r *Repository) List(ctx context.Context, orgID uuid.UUID, branchIDs []uuid
 		var c Customer
 		if err := rows.Scan(
 			&c.ID, &c.OrganizationID, &c.Code, &c.Name, &c.Phone, &c.Email,
-			&c.Address, &c.City, &c.DateOfBirth, &c.Gender, &c.BloodGroup,
-			&c.LoyaltyPoints, &c.CreditLimit, &c.CurrentDue, &c.Notes,
-			&c.IsActive, &c.CreatedAt, &c.UpdatedAt, &c.DeletedAt,
+			&c.Address, &c.City,
+			&c.IsActive, &c.CreatedAt, &c.UpdatedAt, &c.DeletedAt, &c.Version,
 		); err != nil {
 			return nil, 0, err
 		}
