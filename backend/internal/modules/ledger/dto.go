@@ -62,20 +62,21 @@ type ListAccountsQuery struct {
 
 // AccountResponse is the read projection for a single account.
 type AccountResponse struct {
-	ID          uuid.UUID  `json:"id"`
-	Code        string     `json:"code"`
-	Name        string     `json:"name"`
-	AccountType string     `json:"account_type"`
-	SubType     *string    `json:"sub_type,omitempty"`
-	ParentID    *uuid.UUID `json:"parent_id,omitempty"`
-	NormalSide  string     `json:"normal_side"`
-	IsSystem    bool       `json:"is_system"`
-	IsActive    bool       `json:"is_active"`
-	IsPostable  bool       `json:"is_postable"`
-	Version     int64      `json:"version"`
-	Description *string    `json:"description,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
+	ID               uuid.UUID  `json:"id"`
+	Code             string     `json:"code"`
+	Name             string     `json:"name"`
+	AccountType      string     `json:"account_type"`
+	SubType          *string    `json:"sub_type,omitempty"`
+	ParentID         *uuid.UUID `json:"parent_id,omitempty"`
+	NormalSide       string     `json:"normal_side"`
+	IsSystem         bool       `json:"is_system"`
+	IsActive         bool       `json:"is_active"`
+	IsPostable       bool       `json:"is_postable"`
+	IsControlAccount bool       `json:"is_control_account"`
+	Version          int64      `json:"version"`
+	Description      *string    `json:"description,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 // AccountBalanceResponse is the response of GET /ledger/accounts/{id}/balance.
