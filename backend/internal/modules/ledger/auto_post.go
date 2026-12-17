@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	errs "backend/internal/errors"
 	"backend/internal/platform/db"
@@ -60,6 +61,12 @@ func (s *Service) AutoPost(ctx context.Context, cmd AutoPostCommand) (*AutoPostR
 	if strings.TrimSpace(cmd.PostingKind) == "" {
 		return nil, errs.Validation("posting_kind is required")
 	}
+	if !isAllowedLedgerSourceType(cmd.SourceModule) {
+		return nil, errs.Validation("unsupported ledger source type")
+	}
+	if !isAllowedPostingKind(cmd.PostingKind) {
+		return nil, errs.Validation("unsupported ledger posting kind")
+	}
 	if len(cmd.Lines) < 2 {
 		return nil, errs.Validation("auto-post requires at least two lines")
 	}
@@ -73,7 +80,7 @@ func (s *Service) AutoPost(ctx context.Context, cmd AutoPostCommand) (*AutoPostR
 	}
 
 	var result *AutoPostResult
-	err = s.db.WithTx(ctx, func(ctx context.Context) error {
+	err = s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		existing, err := s.repo.FindSourcePosting(ctx, cmd.OrganizationID, string(cmd.SourceModule), cmd.PostingKind, *cmd.SourceID)
 		if err != nil {
 			return errs.DatabaseError(err)
@@ -159,7 +166,21 @@ func (s *Service) AutoPost(ctx context.Context, cmd AutoPostCommand) (*AutoPostR
 			JournalID:         posted.ID,
 			PayloadHash:       &payloadHash,
 		}); err != nil {
-			return errs.DatabaseError(err)
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				existing, findErr := s.repo.FindSourcePosting(ctx, cmd.OrganizationID, string(cmd.SourceModule), cmd.PostingKind, *cmd.SourceID)
+				if findErr == nil && existing != nil {
+					if existing.PayloadHash != nil && *existing.PayloadHash != payloadHash {
+						return errs.Conflict("source posting payload conflicts with an existing ledger posting")
+					}
+					j, journalErr := s.repo.FindJournalByID(ctx, cmd.OrganizationID, existing.JournalID)
+					if journalErr == nil {
+						result = &AutoPostResult{JournalID: j.ID, JournalNo: j.JournalNo}
+						return nil
+					}
+				}
+			}
+			return mapLedgerWriteError(err, "could not record source posting deduplication")
 		}
 		result = &AutoPostResult{JournalID: posted.ID, JournalNo: posted.JournalNo}
 		return nil
@@ -199,3 +220,43 @@ func sourcePostingHash(cmd AutoPostCommand) (string, error) {
 }
 
 var _ = time.Now
+
+func isAllowedLedgerSourceType(source JournalSourceModule) bool {
+	switch source {
+	case JournalSourceSale,
+		JournalSourcePurchase,
+		JournalSourceSaleReturn,
+		JournalSourcePurchasePayment,
+		JournalSourceSalePayment,
+		JournalSourceWarehouseTransfer,
+		JournalSourceAdjustment,
+		JournalSourceInventory,
+		JournalSourceInventoryExpiry,
+		JournalSourcePayment,
+		JournalSourceManual:
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedPostingKind(kind string) bool {
+	switch kind {
+	case "recognition",
+		"cogs",
+		"payment",
+		"settlement",
+		"inventory_accrual",
+		"payable_recognition",
+		"receivable_recognition",
+		"write_off",
+		"stock_shortage",
+		"purchase_return",
+		"sale_return",
+		"opening_balance",
+		"reversal":
+		return true
+	default:
+		return false
+	}
+}
