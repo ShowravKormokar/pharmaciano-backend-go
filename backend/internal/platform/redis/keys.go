@@ -69,10 +69,18 @@ func IdempotencyKey(userID uuid.UUID, key string) string {
 	return fmt.Sprintf("%s:idem:%s:%s", KeyPrefix, userID, key)
 }
 
+// OrgIdempotencyKey additionally scopes a mutation key by organization.
+// This prevents cross-tenant replay of responses even if a user ID or key
+// happens to be reused.
+func OrgIdempotencyKey(orgID, userID uuid.UUID, key string) string {
+	return fmt.Sprintf("%s:idem:v2:org:%s:user:%s:%s", KeyPrefix, orgID, userID, key)
+}
+
 // RBAC and catalog caches
 func UserPermissionsKey(userID uuid.UUID) string {
 	return fmt.Sprintf("%s:rbac:user:%s", KeyPrefix, userID)
 }
+
 // AuthorizationContextKey is the versioned projection key used by the RBAC
 // authorization cache (ADR §25). It includes every server-side dimension that
 // changes the resolved Access for a (user, org) pair — the user's durable
