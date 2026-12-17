@@ -16,7 +16,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, mw *middleware.Middleware)
 	write := func(action string, handler gin.HandlerFunc) []gin.HandlerFunc {
 		return append([]gin.HandlerFunc{mw.RateLimit("auth_write")},
 			append(mw.Protected("ledger", action),
-				mw.Idempotency(), mw.Audit(), handler)...)
+				mw.RequiredIdempotency(), mw.Audit(), handler)...)
 	}
 
 	grp.GET("/accounts", read("view", h.ListAccounts)...)
