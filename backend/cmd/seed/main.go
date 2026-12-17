@@ -23,6 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 	"gopkg.in/yaml.v3"
 
+	ledgerModule "backend/internal/modules/ledger"
 	"backend/internal/modules/masterdata"
 	"backend/internal/platform/config"
 	"backend/internal/platform/db"
@@ -121,6 +122,18 @@ func main() {
 		}
 		if _, err = ensureWarehouse(ctx, pg.Pool(), orgID, branchID, "main", "Main Warehouse"); err != nil {
 			loggr.Fatal("seed warehouse", zap.Error(err))
+		}
+	}
+
+	if orgID == uuid.Nil && cfg.OrgDefaults.Slug != "" {
+		orgID, _, err = getDefaultOrganizationID(ctx, pg.Pool(), cfg.OrgDefaults.Slug)
+		if err != nil {
+			loggr.Fatal("resolve organization for ledger seed", zap.Error(err))
+		}
+	}
+	if orgID != uuid.Nil {
+		if err := ledgerModule.SeedSystemAccounts(ctx, pg, orgID); err != nil {
+			loggr.Fatal("seed ledger chart of accounts", zap.Error(err))
 		}
 	}
 
