@@ -40,12 +40,17 @@ const (
 type JournalSourceModule string
 
 const (
-	JournalSourceManual     JournalSourceModule = "manual"
-	JournalSourceSale       JournalSourceModule = "sale"
-	JournalSourcePurchase   JournalSourceModule = "purchase"
-	JournalSourcePayment    JournalSourceModule = "payment"
-	JournalSourceAdjustment JournalSourceModule = "adjustment"
-	JournalSourceInventory  JournalSourceModule = "inventory"
+	JournalSourceManual            JournalSourceModule = "manual"
+	JournalSourceSale              JournalSourceModule = "sale"
+	JournalSourcePurchase          JournalSourceModule = "purchase"
+	JournalSourcePayment           JournalSourceModule = "payment"
+	JournalSourceAdjustment        JournalSourceModule = "adjustment"
+	JournalSourceInventory         JournalSourceModule = "inventory"
+	JournalSourceSaleReturn        JournalSourceModule = "sale_return"
+	JournalSourcePurchasePayment   JournalSourceModule = "purchase_payment"
+	JournalSourceSalePayment       JournalSourceModule = "sale_payment"
+	JournalSourceWarehouseTransfer JournalSourceModule = "warehouse_transfer"
+	JournalSourceInventoryExpiry   JournalSourceModule = "inventory_expiry"
 )
 
 type BalanceScope string
@@ -78,10 +83,12 @@ type ChartOfAccount struct {
 
 	NormalSide NormalSide `db:"normal_side" json:"normal_side"`
 
-	IsSystem   bool  `db:"is_system" json:"is_system"`
-	IsActive   bool  `db:"is_active" json:"is_active"`
-	IsPostable bool  `db:"is_postable" json:"is_postable"`
-	Version    int64 `db:"version" json:"version"`
+	IsSystem           bool    `db:"is_system" json:"is_system"`
+	IsActive           bool    `db:"is_active" json:"is_active"`
+	IsPostable         bool    `db:"is_postable" json:"is_postable"`
+	IsControlAccount   bool    `db:"is_control_account" json:"is_control_account"`
+	ControlAccountKind *string `db:"control_account_kind" json:"control_account_kind,omitempty"`
+	Version            int64   `db:"version" json:"version"`
 
 	Description        *string `db:"description" json:"description,omitempty"`
 	DeactivationReason *string `db:"deactivation_reason" json:"-"`
