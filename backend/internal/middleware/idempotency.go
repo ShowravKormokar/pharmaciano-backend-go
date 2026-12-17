@@ -43,6 +43,17 @@ type idemRecord struct {
 }
 
 func (m *Middleware) Idempotency() gin.HandlerFunc {
+	return m.idempotency(false)
+}
+
+// RequiredIdempotency is the fail-closed variant for financial mutations.
+// Ledger mutation routes must use this rather than the optional HTTP
+// idempotency middleware.
+func (m *Middleware) RequiredIdempotency() gin.HandlerFunc {
+	return m.idempotency(true)
+}
+
+func (m *Middleware) idempotency(required bool) gin.HandlerFunc {
 	ttl := 24 * time.Hour
 	keyMax := idemDefaultKeyMaxLen
 	if m.cfg != nil {
@@ -57,13 +68,30 @@ func (m *Middleware) Idempotency() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// Only unsafe methods are deduplicated; GET/HEAD/OPTIONS are already
 		// idempotent by definition.
-		if !isMutation(c.Request.Method) || m.redis == nil {
+		if !isMutation(c.Request.Method) {
+			c.Next()
+			return
+		}
+		if m.redis == nil {
+			if required {
+				m.abortError(c, errs.New(errs.CodeServiceUnavailable,
+					"financial mutation could not be safely idempotency-protected"))
+				return
+			}
 			c.Next()
 			return
 		}
 
 		rawKey := c.GetHeader(constants.HeaderIdempotencyKey)
 		if rawKey == "" {
+			if required {
+				m.abortError(c, errs.Validation("Idempotency-Key is required", errs.FieldError{
+					Field:   constants.HeaderIdempotencyKey,
+					Rule:    "required",
+					Message: "must be provided for financial mutations",
+				}))
+				return
+			}
 			// Allowed, just unprotected. The handler still runs normally.
 			c.Next()
 			return
@@ -88,11 +116,22 @@ func (m *Middleware) Idempotency() gin.HandlerFunc {
 		}
 
 		fp := crypto.SHA256Hex(c.Request.Method + "\n" + c.Request.URL.Path + "\n" + string(body))
-		key := redis.IdempotencyKey(appctx.UserID(c.Request.Context()), rawKey)
+		key := redis.OrgIdempotencyKey(
+			appctx.OrgID(c.Request.Context()),
+			appctx.UserID(c.Request.Context()),
+			rawKey,
+		)
 
 		pending, _ := json.Marshal(idemRecord{State: idemStatePending, Fingerprint: fp})
 		won, err := m.redis.SetNX(c.Request.Context(), key, string(pending), ttl)
 		if err != nil {
+			if required {
+				m.logFor(c).Error("required idempotency store unavailable; rejecting financial mutation",
+					zap.Error(err))
+				m.abortError(c, errs.New(errs.CodeServiceUnavailable,
+					"financial mutation could not be safely idempotency-protected"))
+				return
+			}
 			// Redis unavailable: we can't dedupe. Fail open on availability but log — the operation runs unprotected exactly once for this attempt.
 			m.logFor(c).Error("idempotency store unavailable; proceeding without dedup",
 				zap.Error(err))
@@ -101,7 +140,7 @@ func (m *Middleware) Idempotency() gin.HandlerFunc {
 		}
 
 		if !won {
-			m.handleExisting(c, key, fp)
+			m.handleExisting(c, key, fp, required)
 			return
 		}
 
@@ -147,14 +186,24 @@ func (m *Middleware) Idempotency() gin.HandlerFunc {
 }
 
 // handleExisting resolves a duplicate: replay, conflict, or in-flight.
-func (m *Middleware) handleExisting(c *gin.Context, key, fp string) {
+func (m *Middleware) handleExisting(c *gin.Context, key, fp string, required bool) {
 	val, err := m.redis.Get(c.Request.Context(), key)
 	if err != nil {
 		if errors.Is(err, redis.ErrKeyNotFound) {
+			if required {
+				m.abortError(c, errs.New(errs.CodeServiceUnavailable,
+					"financial mutation idempotency record could not be resolved"))
+				return
+			}
 			// The record expired in the tiny window between SETNX and GET. Rare;
 			// proceed unprotected rather than fail the request.
 			m.logFor(c).Warn("idempotency key vanished between setnx and get; proceeding")
 			c.Next()
+			return
+		}
+		if required {
+			m.abortError(c, errs.New(errs.CodeServiceUnavailable,
+				"financial mutation idempotency store is unavailable"))
 			return
 		}
 		m.logFor(c).Error("idempotency lookup failed; proceeding without dedup", zap.Error(err))
