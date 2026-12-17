@@ -36,8 +36,14 @@ func (s *Service) CreateAccount(ctx context.Context, orgID uuid.UUID, req Create
 	if orgID == uuid.Nil {
 		return nil, errs.Validation("organization context is required")
 	}
+	if err := validateAccountTypeAndNormalSide(AccountType(req.AccountType), NormalSide(req.NormalSide)); err != nil {
+		return nil, err
+	}
 	isActive := req.IsActive == nil || *req.IsActive
 	isPostable := req.IsPostable == nil || *req.IsPostable
+	if !isActive && isPostable {
+		return nil, errs.Validation("inactive accounts cannot remain posting-eligible")
+	}
 	a := &ChartOfAccount{
 		OrganizationID: orgID,
 		Code:           strings.TrimSpace(req.Code),
@@ -51,7 +57,7 @@ func (s *Service) CreateAccount(ctx context.Context, orgID uuid.UUID, req Create
 		Description:    req.Description,
 	}
 	var created *ChartOfAccount
-	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+	err := s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		if a.ParentID != nil {
 			parent, err := s.repo.FindAccountByIDForUpdate(ctx, orgID, *a.ParentID)
 			if err != nil {
@@ -103,7 +109,7 @@ func (s *Service) GetAccount(ctx context.Context, orgID, id uuid.UUID) (*Account
 
 func (s *Service) UpdateAccount(ctx context.Context, orgID, id uuid.UUID, req UpdateAccountRequest) (*AccountResponse, error) {
 	var updated *ChartOfAccount
-	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+	err := s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		account, err := s.repo.FindAccountByIDForUpdate(ctx, orgID, id)
 		if err != nil {
 			if errors.Is(err, db.ErrNoRows) {
@@ -128,6 +134,9 @@ func (s *Service) UpdateAccount(ctx context.Context, orgID, id uuid.UUID, req Up
 			if *req.ParentID == id {
 				return errs.Validation("an account cannot be its own parent")
 			}
+			if err := s.validateAccountHierarchy(ctx, orgID, id, *req.ParentID); err != nil {
+				return err
+			}
 			parent, err := s.repo.FindAccountByIDForUpdate(ctx, orgID, *req.ParentID)
 			if err != nil {
 				if errors.Is(err, db.ErrNoRows) {
@@ -149,6 +158,9 @@ func (s *Service) UpdateAccount(ctx context.Context, orgID, id uuid.UUID, req Up
 		if req.Description != nil {
 			account.Description = req.Description
 		}
+		if !account.IsActive && account.IsPostable {
+			return errs.Validation("inactive accounts cannot remain posting-eligible")
+		}
 		updated, err = s.repo.UpdateAccount(ctx, account, req.ExpectedVersion)
 		if err != nil {
 			if errors.Is(err, db.ErrNoRows) {
@@ -165,7 +177,7 @@ func (s *Service) UpdateAccount(ctx context.Context, orgID, id uuid.UUID, req Up
 }
 
 func (s *Service) DeactivateAccount(ctx context.Context, orgID, id uuid.UUID, expectedVersion int64, reason string) error {
-	return s.db.WithTx(ctx, func(ctx context.Context) error {
+	return s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		account, err := s.repo.FindAccountByIDForUpdate(ctx, orgID, id)
 		if err != nil {
 			if errors.Is(err, db.ErrNoRows) {
@@ -230,7 +242,7 @@ func (s *Service) CreatePeriod(ctx context.Context, orgID uuid.UUID, req CreateP
 		EndDate:        endDate,
 	}
 	var created *LedgerPeriod
-	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+	err := s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		var err error
 		created, err = s.repo.InsertPeriod(ctx, p)
 		return mapLedgerWriteError(err, "ledger period overlaps an existing period")
@@ -259,7 +271,7 @@ func (s *Service) ClosePeriod(ctx context.Context, orgID, id uuid.UUID, req Clos
 		return nil, errs.Validation("authenticated actor is required")
 	}
 	var p *LedgerPeriod
-	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+	err := s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		locked, err := s.repo.FindPeriodByIDForUpdate(ctx, orgID, id)
 		if err != nil {
 			if errors.Is(err, db.ErrNoRows) {
@@ -292,7 +304,7 @@ func (s *Service) ReopenPeriod(ctx context.Context, orgID, id uuid.UUID, req Reo
 		return nil, errs.Validation("authenticated actor is required")
 	}
 	var p *LedgerPeriod
-	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+	err := s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		locked, err := s.repo.FindPeriodByIDForUpdate(ctx, orgID, id)
 		if err != nil {
 			if errors.Is(err, db.ErrNoRows) {
@@ -336,7 +348,7 @@ func (s *Service) CreateJournal(ctx context.Context, orgID uuid.UUID, req Create
 		return nil, errs.Validation("organization context is required")
 	}
 	var response *JournalResponse
-	err = s.db.WithTx(ctx, func(ctx context.Context) error {
+	err = s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		currency, err := s.repo.OrganizationCurrency(ctx, orgID)
 		if err != nil {
 			return errs.DatabaseError(err)
@@ -415,7 +427,7 @@ func (s *Service) GetJournal(ctx context.Context, orgID, id uuid.UUID) (*Journal
 
 func (s *Service) UpdateJournalDraft(ctx context.Context, orgID, id uuid.UUID, req UpdateJournalRequest) (*JournalResponse, error) {
 	var response *JournalResponse
-	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+	err := s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		journal, err := s.repo.FindJournalByIDForUpdate(ctx, orgID, id)
 		if err != nil {
 			if errors.Is(err, db.ErrNoRows) {
@@ -520,7 +532,7 @@ func (s *Service) PostJournal(ctx context.Context, orgID, id uuid.UUID, req Post
 		return nil, errs.Validation("authenticated actor is required")
 	}
 	var posted *Journal
-	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+	err := s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		journal, err := s.repo.FindJournalByIDForUpdate(ctx, orgID, id)
 		if err != nil {
 			if errors.Is(err, db.ErrNoRows) {
@@ -556,6 +568,15 @@ func (s *Service) PostJournal(ctx context.Context, orgID, id uuid.UUID, req Post
 		if err := s.lockPostingAccounts(ctx, orgID, lines); err != nil {
 			return err
 		}
+		for _, line := range lines {
+			account, err := s.repo.FindAccountByID(ctx, orgID, line.AccountID)
+			if err != nil {
+				return errs.DatabaseError(err)
+			}
+			if account.IsControlAccount {
+				return errs.Conflict("control accounts require an approved source posting workflow")
+			}
+		}
 		posted, err = s.repo.PostJournal(ctx, orgID, id, req.ExpectedVersion, actorID)
 		if err != nil {
 			if errors.Is(err, db.ErrNoRows) {
@@ -576,7 +597,7 @@ func (s *Service) ReverseJournal(ctx context.Context, orgID, id uuid.UUID, req R
 		return nil, errs.Validation("authenticated actor is required")
 	}
 	var response *JournalResponse
-	err := s.db.WithTx(ctx, func(ctx context.Context) error {
+	err := s.db.WithTxSerialization(ctx, func(ctx context.Context) error {
 		original, err := s.repo.FindJournalByIDForUpdate(ctx, orgID, id)
 		if err != nil {
 			if errors.Is(err, db.ErrNoRows) {
@@ -710,20 +731,21 @@ func (s *Service) TrialBalance(ctx context.Context, orgID uuid.UUID, q TrialBala
 
 func accountToResponse(a *ChartOfAccount) *AccountResponse {
 	return &AccountResponse{
-		ID:          a.ID,
-		Code:        a.Code,
-		Name:        a.Name,
-		AccountType: string(a.AccountType),
-		SubType:     a.SubType,
-		ParentID:    a.ParentID,
-		NormalSide:  string(a.NormalSide),
-		IsSystem:    a.IsSystem,
-		IsActive:    a.IsActive,
-		IsPostable:  a.IsPostable,
-		Version:     a.Version,
-		Description: a.Description,
-		CreatedAt:   a.CreatedAt,
-		UpdatedAt:   a.UpdatedAt,
+		ID:               a.ID,
+		Code:             a.Code,
+		Name:             a.Name,
+		AccountType:      string(a.AccountType),
+		SubType:          a.SubType,
+		ParentID:         a.ParentID,
+		NormalSide:       string(a.NormalSide),
+		IsSystem:         a.IsSystem,
+		IsActive:         a.IsActive,
+		IsPostable:       a.IsPostable,
+		IsControlAccount: a.IsControlAccount,
+		Version:          a.Version,
+		Description:      a.Description,
+		CreatedAt:        a.CreatedAt,
+		UpdatedAt:        a.UpdatedAt,
 	}
 }
 
@@ -837,6 +859,48 @@ func (s *Service) lockPostingAccounts(ctx context.Context, orgID uuid.UUID, line
 			}
 			return errs.DatabaseError(err)
 		}
+	}
+	return nil
+}
+
+func validateAccountTypeAndNormalSide(accountType AccountType, normalSide NormalSide) error {
+	switch accountType {
+	case AccountTypeAsset, AccountTypeExpense:
+		if normalSide != NormalSideDebit {
+			return errs.Validation("asset and expense accounts must use the debit normal side")
+		}
+	case AccountTypeLiability, AccountTypeEquity, AccountTypeRevenue:
+		if normalSide != NormalSideCredit {
+			return errs.Validation("liability, equity, and revenue accounts must use the credit normal side")
+		}
+	default:
+		return errs.Validation("invalid ledger account type")
+	}
+	return nil
+}
+
+func (s *Service) validateAccountHierarchy(ctx context.Context, orgID, accountID, proposedParentID uuid.UUID) error {
+	seen := map[uuid.UUID]struct{}{accountID: {}}
+	currentID := proposedParentID
+	for currentID != uuid.Nil {
+		if _, exists := seen[currentID]; exists {
+			return errs.Validation("account hierarchy cannot contain a cycle")
+		}
+		seen[currentID] = struct{}{}
+		account, err := s.repo.FindAccountByIDForUpdate(ctx, orgID, currentID)
+		if err != nil {
+			if errors.Is(err, db.ErrNoRows) {
+				return errs.NotFound("parent account")
+			}
+			return errs.DatabaseError(err)
+		}
+		if !account.IsActive || account.IsPostable {
+			return errs.Validation("parent account must be active and non-postable")
+		}
+		if account.ParentID == nil {
+			return nil
+		}
+		currentID = *account.ParentID
 	}
 	return nil
 }
