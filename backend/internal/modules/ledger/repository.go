@@ -29,14 +29,14 @@ func NewRepository(database *db.DB) *Repository {
 // -----------------------------------------------------------------------------
 
 const accountColumns = `id, organization_id, code, name, account_type, sub_type, ` +
-	`parent_id, normal_side, is_system, is_active, is_postable, version, description, deactivation_reason, ` +
+	`parent_id, normal_side, is_system, is_active, is_postable, is_control_account, control_account_kind, version, description, deactivation_reason, ` +
 	`created_at, updated_at, deleted_at`
 
 func scanAccount(row pgx.Row) (*ChartOfAccount, error) {
 	var a ChartOfAccount
 	if err := row.Scan(
 		&a.ID, &a.OrganizationID, &a.Code, &a.Name, &a.AccountType, &a.SubType,
-		&a.ParentID, &a.NormalSide, &a.IsSystem, &a.IsActive, &a.IsPostable, &a.Version, &a.Description, &a.DeactivationReason,
+		&a.ParentID, &a.NormalSide, &a.IsSystem, &a.IsActive, &a.IsPostable, &a.IsControlAccount, &a.ControlAccountKind, &a.Version, &a.Description, &a.DeactivationReason,
 		&a.CreatedAt, &a.UpdatedAt, &a.DeletedAt,
 	); err != nil {
 		return nil, err
@@ -125,8 +125,8 @@ func (r *Repository) ListAccounts(ctx context.Context, orgID uuid.UUID, isActive
 func (r *Repository) InsertAccount(ctx context.Context, a *ChartOfAccount) (*ChartOfAccount, error) {
 	const q = `INSERT INTO ledger_accounts (
 		id, organization_id, code, name, account_type, sub_type, parent_id,
-		normal_side, is_system, is_active, is_postable, description
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+		normal_side, is_system, is_active, is_postable, is_control_account, control_account_kind, description
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 	RETURNING ` + accountColumns
 	if a.ID == uuid.Nil {
 		a.ID = uuid.New()
@@ -137,7 +137,7 @@ func (r *Repository) InsertAccount(ctx context.Context, a *ChartOfAccount) (*Cha
 	a.UpdatedAt = a.CreatedAt
 	return scanAccount(r.db.FromCtx(ctx).QueryRow(ctx, q,
 		a.ID, a.OrganizationID, a.Code, a.Name, a.AccountType, a.SubType, a.ParentID,
-		a.NormalSide, a.IsSystem, a.IsActive, a.IsPostable, a.Description,
+		a.NormalSide, a.IsSystem, a.IsActive, a.IsPostable, a.IsControlAccount, a.ControlAccountKind, a.Description,
 	))
 }
 
@@ -155,7 +155,7 @@ func (r *Repository) UpdateAccount(ctx context.Context, a *ChartOfAccount, expec
 }
 
 func (r *Repository) DeactivateAccount(ctx context.Context, orgID, id uuid.UUID, expectedVersion int64, reason string) error {
-	const q = `UPDATE ledger_accounts SET is_active = FALSE, deactivation_reason = $3,
+	const q = `UPDATE ledger_accounts SET is_active = FALSE, is_postable = FALSE, deactivation_reason = $3,
 		version = version + 1, updated_at = $4
 		WHERE id = $1 AND organization_id = $2 AND version = $5 AND deleted_at IS NULL`
 	tag, err := r.db.FromCtx(ctx).Exec(ctx, q, id, orgID, reason, time.Now(), expectedVersion)
