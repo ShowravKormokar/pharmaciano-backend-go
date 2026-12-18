@@ -24,9 +24,10 @@ Ledger modules.
 
 ### 1.3 Module Status
 
-Implemented and mounted. Provides full CRUD (create, list, get, update,
-soft-delete/archive). The module targets the schema AFTER a forward migration
-adds `organization_id` column (see model.go migration dependency note).
+Implemented and mounted through `cmd/api/main.go`. It provides organization-
+scoped create, list, get, partial update, and soft-delete/archive. Migration
+`000036_supplier_tenant_ownership` is required before tenant APIs can run safely.
+The migration intentionally refuses to guess ownership for existing rows.
 
 ------------------------------------------------------------------------
 
@@ -82,14 +83,21 @@ Ledger -> Supplier (party reference for subledger)
 - `auth_read` --- read endpoints.
 - `auth_write` --- mutation endpoints (with idempotency + audit).
 
+The `/suppliers/{id}/purchases` and `/suppliers/{id}/ledger` routes described in
+`SUPPLIER_CONTRACT.md` are not enabled yet. Supplier must not expose a direct
+balance or purchase-history substitute until delegated Purchase/Ledger contracts
+are implemented.
+
 ### 3.4 Authorization invariants
 
 - Organization ID comes only from trusted Principal/context, never request body.
-- Cross-tenant reads surface as NotFound (never Forbidden) to prevent existence
-  probing.
-- Code is immutable (cannot be updated after creation).
-- Supplier cannot be physically deleted; soft-delete only (preserves identity
-  for Purchase/Ledger references).
+- Cross-tenant reads surface as NotFound to prevent existence probing.
+- Code and organization ownership are immutable after creation.
+- PATCH omission is distinct from explicit null; omitted nullable fields remain
+  unchanged and explicit null clears the stored nullable column.
+- Supplier cannot be physically deleted; archive sets both `deleted_at` and
+  `is_active = false`, preserving Purchase/Inventory/Ledger references.
+- Ordinary detail/list responses mask TIN. Full TIN is not a list field.
 
 ------------------------------------------------------------------------
 
@@ -102,17 +110,27 @@ core platform module.
 
 ### 4.2 Migration dependency
 
-The deployed `suppliers` table must have an `organization_id` column added via
-forward migration before enabling tenant APIs. Running against the un-migrated
-table would fail or silently return cross-tenant rows because every repository
-query filters on `organization_id`.
+Deploy migration `000036_supplier_tenant_ownership.up.sql` before enabling or
+calling Supplier tenant APIs. It:
+
+- refuses to run while existing supplier rows have unmapped tenant ownership;
+- adds `organization_id` only after the data-ownership guard passes;
+- changes code uniqueness to `(organization_id, code)`;
+- adds tenant-scoped indexes and composite supplier foreign keys for purchases
+  and inventory batches;
+- adds credit-limit and credit-period non-negative constraints.
+
+Do not bypass the migration guard by assigning a default organization. Existing
+suppliers require an approved, auditable organization mapping reconciliation.
 
 ### 4.3 Update semantics
 
-- Partial update (PATCH): nil fields unchanged; non-nil overwritten.
-- Code and organization_id are immutable.
-- Credit limit and credit period days are updatable.
-- Runs under row lock (`SELECT ... FOR UPDATE`) to avoid lost updates.
+- Partial update (PATCH): omitted fields remain unchanged.
+- Explicit JSON null clears supported nullable string fields.
+- Code and organization ownership are immutable.
+- Credit limit and credit-period values must be finite/non-negative and fit
+  `NUMERIC(15,4)` / the integer constraint.
+- Updates run under `SELECT ... FOR UPDATE` inside a transaction.
 
 ------------------------------------------------------------------------
 
@@ -126,12 +144,15 @@ query filters on `organization_id`.
 
 ### 5.2 Key invariants
 
-- Code unique within organization (non-deleted).
+- Code unique within organization among non-deleted suppliers.
 - Organization ID bound from authenticated context, never client input.
-- Soft-delete only (`is_active = false`); never physical delete.
-- Financial balances (OpeningBalance, CurrentBalance) are NOT stored here;
-  Ledger owns payables.
-- Supplier identity preserved for historical purchase references.
+- Archive sets `deleted_at` and `is_active = false`; physical delete is forbidden
+  for normal operations.
+- Opening/current balances remain absent from Supplier API and model ownership.
+  Any legacy supplier balance columns require signed Ledger reconciliation before
+  any retirement migration.
+- TIN is masked in ordinary API responses.
+- Supplier identity is preserved for historical purchase and inventory references.
 
 ------------------------------------------------------------------------
 
@@ -153,9 +174,22 @@ query filters on `organization_id`.
 
 Before enabling or after deploying:
 ```sql
--- Verify organization_id column exists and is populated
-SELECT count(*) FROM suppliers WHERE organization_id IS NULL;
--- Should be 0
+SELECT count(*) AS unmapped_suppliers
+FROM suppliers
+WHERE organization_id IS NULL;
+-- Must return 0.
+
+SELECT count(*) AS cross_tenant_purchases
+FROM purchases p
+JOIN suppliers s ON s.id = p.supplier_id
+WHERE p.organization_id <> s.organization_id;
+-- Must return 0 after migration.
+
+SELECT count(*) AS cross_tenant_batches
+FROM inventory_batches b
+JOIN suppliers s ON s.id = b.supplier_id
+WHERE b.organization_id <> s.organization_id;
+-- Must return 0 after migration.
 ```
 
 ------------------------------------------------------------------------
@@ -164,32 +198,37 @@ SELECT count(*) FROM suppliers WHERE organization_id IS NULL;
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| 409 on create | Duplicate supplier code within org | Use unique code |
-| 404 on supplier | Cross-tenant or archived | Verify org scope; check is_active |
-| 409 on update | Concurrent update conflict | Retry with backoff |
+| 409 on create | Duplicate supplier code within org | Use an organization-unique code |
+| 404 on supplier | Cross-tenant or archived | Verify org scope; confirm archive state |
+| 400 numeric/nullable error | Invalid credit term or nullable string value | Correct type, bounds, or length |
+| 409 migration guard | Existing suppliers have no proven organization ownership | Stop; perform approved ownership reconciliation |
 | Financial fields missing | Not in model (by design) | Use Ledger for payable balances |
-| Delete not removing | Soft-delete only | Expected; is_active = false |
+| Delete not removing | Archive sets deleted_at and is_active=false | Expected; do not use for new purchases |
 
 ------------------------------------------------------------------------
 
 ## 8. Reconciliation
 
-- Supplier count must reconcile with active records.
-- Supplier codes must be unique within organization (non-deleted).
-- Purchase/Ledger references must point to valid suppliers (even archived).
-- No OpeningBalance/CurrentBalance columns should exist in supplier table
-  (migration task after Ledger reconciliation signed off).
+- Supplier count must reconcile with active/archive records.
+- Supplier codes must be unique within organization among non-deleted rows.
+- Purchase and inventory composite references must match the supplier organization.
+- No Supplier API response or service write may act as a payable balance source.
+- Legacy `opening_balance` / `current_balance` values remain a separate migration
+  and reconciliation concern; never silently drop or overwrite them.
 
 ------------------------------------------------------------------------
 
 ## 9. Release Procedure
 
-1. Apply all Supplier migrations (including organization_id column if not yet
-   applied).
-2. Run `go build ./...` and `go test ./internal/modules/supplier/...`.
-3. Verify org_id backfill is complete (no NULL organization_id rows).
-4. Smoke test CRUD flow.
-5. Verify cross-tenant isolation (NotFound on other org's suppliers).
+1. Apply migration `000036_supplier_tenant_ownership` after confirming the migration
+   guard passes and ownership is reconciled.
+2. Run `gofmt -w .`, `go test ./...`, `go vet ./...`, and the OpenAPI `oapi-all`
+   gate.
+3. Verify no supplier or cross-module tenant mismatch remains.
+4. Smoke test create/list/get/update/archive using a real principal and organization.
+5. Verify cross-tenant get/list/update/delete return NotFound and that TIN is masked.
+6. Verify inactive suppliers are rejected by Purchase approval/commit flows when
+   those eligibility gates are released.
 
 ------------------------------------------------------------------------
 
