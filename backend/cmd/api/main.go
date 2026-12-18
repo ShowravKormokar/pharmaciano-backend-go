@@ -33,6 +33,7 @@ import (
 	"backend/internal/modules/report"
 	reportports "backend/internal/modules/report/ports"
 	"backend/internal/modules/settings"
+	"backend/internal/modules/supplier"
 	"backend/internal/modules/user"
 	"backend/internal/modules/warehouse"
 	"backend/internal/platform/audit"
@@ -308,6 +309,7 @@ func run() error {
 		branch.New(pg, val, log),
 		ledger.New(pg, val, log),
 		customer.New(pg, val, log),
+		supplier.New(pg, val, log),
 		masterdata.New(pg, val, log),
 		brand.New(pg, val, log),
 		warehouse.New(pg, val, log),
