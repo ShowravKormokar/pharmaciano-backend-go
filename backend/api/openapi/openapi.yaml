@@ -70,6 +70,8 @@ tags:
     description: Tenant identity and settings.
   - name: warehouses
     description: Inventory storage locations.
+  - name: suppliers
+    description: Organization-owned supplier identity and purchasing terms.
   - name: brands
     description: Organization-owned commercial medicine brands.
   - name: medicines
@@ -173,6 +175,10 @@ paths:
     $ref: 'paths/warehouses.yaml#/~1warehouses'
   /warehouses/{id}:
     $ref: 'paths/warehouses.yaml#/~1warehouses~1{id}'
+  /suppliers:
+    $ref: 'paths/suppliers.yaml#/~1suppliers'
+  /suppliers/{id}:
+    $ref: 'paths/suppliers.yaml#/~1suppliers~1{id}'
   /brands:
     $ref: 'paths/brands.yaml#/~1brands'
   /brands/{id}:
