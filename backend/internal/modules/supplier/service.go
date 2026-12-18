@@ -1,8 +1,10 @@
-﻿package supplier
+package supplier
 
 import (
 	"context"
 	"errors"
+	"math"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -16,8 +18,8 @@ import (
 // translation, credit-term null semantics and branch/delegation guards.
 // It is the only layer that maps raw driver errors to domain *errs.AppError values.
 type Service struct {
-	repo *Repository
-	db   *db.DB
+	repo   *Repository
+	db     *db.DB
 	mapper *Mapper
 }
 
@@ -35,8 +37,15 @@ func NewService(repo *Repository, database *db.DB) *Service {
 func (s *Service) Create(ctx context.Context, req *CreateSupplierRequest) (*SupplierResponse, error) {
 	orgID := appctx.OrgID(ctx)
 
+	if orgID == uuid.Nil {
+		return nil, errs.Forbidden("organization scope is required")
+	}
+	if err := validateCreditTerms(req.CreditLimit, req.CreditPeriodDays); err != nil {
+		return nil, errs.Validation(err.Error())
+	}
+
 	sup := s.mapper.ToModel(req)
-	sup.OrganizationID = orgID.String()
+	sup.OrganizationID = orgID
 
 	var out *Supplier
 	err := s.db.WithTx(ctx, func(ctx context.Context) error {
@@ -57,6 +66,9 @@ func (s *Service) Create(ctx context.Context, req *CreateSupplierRequest) (*Supp
 // Cross-tenant reads are indistinguishable from missing.
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (*SupplierResponse, error) {
 	orgID := appctx.OrgID(ctx)
+	if orgID == uuid.Nil {
+		return nil, errs.Forbidden("organization scope is required")
+	}
 	sup, err := s.repo.FindByID(ctx, orgID, id)
 	if err != nil {
 		return nil, mapReadErr(err)
@@ -67,10 +79,14 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (*SupplierResponse, err
 // List returns a filtered, paginated page of the caller's suppliers plus meta.
 // Org-scoped only (contract §4.5).
 func (s *Service) List(ctx context.Context, q *ListSuppliersQuery) ([]ListItem, pagination.Meta, error) {
+	orgID := appctx.OrgID(ctx)
+	if orgID == uuid.Nil {
+		return nil, pagination.Meta{}, errs.Forbidden("organization scope is required")
+	}
 	q.Offset.Normalize()
 	filter := ListFilter{City: q.City, IsActive: q.IsActive, Q: q.NormalizedQ()}
 
-	items, total, err := s.repo.List(ctx, appctx.OrgID(ctx), filter, q.Offset)
+	items, total, err := s.repo.List(ctx, orgID, filter, q.Offset)
 	if err != nil {
 		return nil, pagination.Meta{}, errs.DatabaseError(err)
 	}
@@ -82,6 +98,15 @@ func (s *Service) List(ctx context.Context, q *ListSuppliersQuery) ([]ListItem, 
 // Runs under a row lock to avoid lost updates.
 func (s *Service) Update(ctx context.Context, id uuid.UUID, req *UpdateSupplierRequest) (*SupplierResponse, error) {
 	orgID := appctx.OrgID(ctx)
+	if orgID == uuid.Nil {
+		return nil, errs.Forbidden("organization scope is required")
+	}
+	if err := validateNullableStrings(req); err != nil {
+		return nil, errs.Validation(err.Error())
+	}
+	if err := validateCreditTerms(req.CreditLimit, req.CreditPeriodDays); err != nil {
+		return nil, errs.Validation(err.Error())
+	}
 	if req.IsEmpty() {
 		return s.Get(ctx, id)
 	}
@@ -111,6 +136,9 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, req *UpdateSupplierR
 // required (contract §13).
 func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 	orgID := appctx.OrgID(ctx)
+	if orgID == uuid.Nil {
+		return errs.Forbidden("organization scope is required")
+	}
 	err := s.db.WithTx(ctx, func(ctx context.Context) error {
 		if _, err := s.repo.FindByIDForUpdate(ctx, orgID, id); err != nil {
 			return mapReadErr(err)
@@ -138,6 +166,51 @@ func mapReadErr(err error) error {
 // mapWriteErr maps a repository write error: a unique violation (duplicate code)
 // → AlreadyExists; a missing row on UPDATE ... RETURNING → NotFound; anything
 // else → DatabaseError.
+func validateCreditTerms(creditLimit *float64, creditPeriodDays *int) error {
+	if creditLimit != nil {
+		if math.IsNaN(*creditLimit) || math.IsInf(*creditLimit, 0) || *creditLimit < 0 {
+			return errors.New("credit_limit must be finite and non-negative")
+		}
+		rounded := math.Round(*creditLimit*10000) / 10000
+		if rounded > 99999999999.9999 {
+			return errors.New("credit_limit exceeds NUMERIC(15,4)")
+		}
+	}
+	if creditPeriodDays != nil && *creditPeriodDays < 0 {
+		return errors.New("credit_period_days must be non-negative")
+	}
+	return nil
+}
+
+func validateNullableStrings(req *UpdateSupplierRequest) error {
+	fields := []struct {
+		name  string
+		value OptionalNullableString
+		limit int
+	}{
+		{"contact_person", req.ContactPerson, 120},
+		{"phone", req.Phone, 30},
+		{"email", req.Email, 255},
+		{"address", req.Address, 500},
+		{"city", req.City, 100},
+		{"country", req.Country, 100},
+		{"drug_license_no", req.DrugLicenseNo, 80},
+		{"tin", req.TIN, 80},
+	}
+	for _, field := range fields {
+		if !field.value.Set || field.value.Value == nil {
+			continue
+		}
+		if strings.TrimSpace(*field.value.Value) == "" {
+			return errors.New(field.name + " must not be blank when provided")
+		}
+		if len(*field.value.Value) > field.limit {
+			return errors.New(field.name + " exceeds maximum length")
+		}
+	}
+	return nil
+}
+
 func mapWriteErr(err error) error {
 	switch {
 	case errors.Is(err, db.ErrNoRows):
