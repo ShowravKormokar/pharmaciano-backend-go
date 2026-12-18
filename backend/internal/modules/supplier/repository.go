@@ -1,4 +1,4 @@
-﻿package supplier
+package supplier
 
 import (
 	"context"
@@ -100,7 +100,7 @@ func (r *Repository) Update(ctx context.Context, s *Supplier) (*Supplier, error)
 // was affected. The partial unique index on code excludes deleted rows, so the
 // code becomes reusable immediately.
 func (r *Repository) SoftDelete(ctx context.Context, orgID, id uuid.UUID) (bool, error) {
-	const q = `UPDATE suppliers SET deleted_at = now()
+	const q = `UPDATE suppliers SET deleted_at = now(), is_active = false
 		WHERE id = $1 AND organization_id = $2 AND deleted_at IS NULL`
 	tag, err := r.db.FromCtx(ctx).Exec(ctx, q, id, orgID)
 	if err != nil {
