@@ -12,18 +12,16 @@ func NewMapper() *Mapper { return &Mapper{} }
 
 // ToResponse projects a Supplier onto the redacted single-resource response.
 //
-// TIN is passed through here unchanged; the service layer may choose to
-// redact it further for specific callers, but the mapper has no opinion on
-// which principal may see a sensitive field — that is authorization, not
-// mapping.
+// TIN is always masked in ordinary responses. Storage of the full value is
+// internal to supplier persistence; this mapper does not expose it to callers.
 func (m *Mapper) ToResponse(s *Supplier) *SupplierResponse {
 	if s == nil {
 		return nil
 	}
 	return &SupplierResponse{
-		ID:                s.ID,
-		Code:              s.Code,
-		Name:              s.Name,
+		ID:               s.ID,
+		Code:             s.Code,
+		Name:             s.Name,
 		ContactPerson:    s.ContactPerson,
 		Phone:            s.Phone,
 		Email:            s.Email,
@@ -31,7 +29,7 @@ func (m *Mapper) ToResponse(s *Supplier) *SupplierResponse {
 		City:             s.City,
 		Country:          s.Country,
 		DrugLicenseNo:    s.DrugLicenseNo,
-		TIN:              s.TIN,
+		TIN:              maskTIN(s.TIN),
 		CreditLimit:      s.CreditLimit,
 		CreditPeriodDays: s.CreditPeriodDays,
 		IsActive:         s.IsActive,
@@ -75,7 +73,7 @@ func (m *Mapper) ToModel(req *CreateSupplierRequest) *Supplier {
 		TIN:              req.TIN,
 		CreditLimit:      req.CreditLimit,
 		CreditPeriodDays: req.CreditPeriodDays,
-		IsActive:         req.IsActive != nil && *req.IsActive,
+		IsActive:         req.IsActive == nil || *req.IsActive,
 	}
 }
 
@@ -87,30 +85,14 @@ func (m *Mapper) ApplyPatch(s *Supplier, req *UpdateSupplierRequest) {
 	if req.Name != nil {
 		s.Name = *req.Name
 	}
-	if req.ContactPerson != nil {
-		s.ContactPerson = req.ContactPerson
-	}
-	if req.Phone != nil {
-		s.Phone = req.Phone
-	}
-	if req.Email != nil {
-		s.Email = req.Email
-	}
-	if req.Address != nil {
-		s.Address = req.Address
-	}
-	if req.City != nil {
-		s.City = req.City
-	}
-	if req.Country != nil {
-		s.Country = req.Country
-	}
-	if req.DrugLicenseNo != nil {
-		s.DrugLicenseNo = req.DrugLicenseNo
-	}
-	if req.TIN != nil {
-		s.TIN = req.TIN
-	}
+	applyNullableString(&s.ContactPerson, req.ContactPerson)
+	applyNullableString(&s.Phone, req.Phone)
+	applyNullableString(&s.Email, req.Email)
+	applyNullableString(&s.Address, req.Address)
+	applyNullableString(&s.City, req.City)
+	applyNullableString(&s.Country, req.Country)
+	applyNullableString(&s.DrugLicenseNo, req.DrugLicenseNo)
+	applyNullableString(&s.TIN, req.TIN)
 	if req.CreditLimit != nil {
 		s.CreditLimit = req.CreditLimit
 	}
@@ -120,4 +102,24 @@ func (m *Mapper) ApplyPatch(s *Supplier, req *UpdateSupplierRequest) {
 	if req.IsActive != nil {
 		s.IsActive = *req.IsActive
 	}
+}
+
+func applyNullableString(target **string, value OptionalNullableString) {
+	if value.Set {
+		*target = value.Value
+	}
+}
+
+func maskTIN(value *string) *string {
+	if value == nil || *value == "" {
+		return nil
+	}
+	const suffixLength = 4
+	trimmed := *value
+	if len(trimmed) <= suffixLength {
+		masked := "***" + trimmed
+		return &masked
+	}
+	masked := "***" + trimmed[len(trimmed)-suffixLength:]
+	return &masked
 }
