@@ -1,0 +1,166 @@
+# Organization-owned supplier master. Mirrors internal/modules/supplier/routes.go.
+
+/suppliers:
+  post:
+    operationId: suppliers.create
+    summary: Create a supplier
+    tags: [suppliers]
+    security:
+      - bearerAuth: []
+    parameters:
+      - $ref: '../components/parameters/pagination.yaml#/RequestId'
+      - $ref: '../components/parameters/pagination.yaml#/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../components/schemas/supplier.yaml#/CreateSupplierRequest'
+    responses:
+      '201':
+        description: Supplier created.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [success, data, meta]
+              properties:
+                success: {type: boolean, const: true}
+                data:
+                  $ref: '../components/schemas/supplier.yaml#/Supplier'
+                meta:
+                  $ref: '../components/schemas/common.yaml#/Meta'
+      '400': {$ref: '../components/responses/error.yaml#/BadRequest'}
+      '401': {$ref: '../components/responses/error.yaml#/Unauthorized'}
+      '403': {$ref: '../components/responses/error.yaml#/Forbidden'}
+      '409': {$ref: '../components/responses/error.yaml#/Conflict'}
+      '429': {$ref: '../components/responses/error.yaml#/TooManyRequests'}
+      '500': {$ref: '../components/responses/error.yaml#/InternalError'}
+  get:
+    operationId: suppliers.list
+    summary: List suppliers
+    tags: [suppliers]
+    security:
+      - bearerAuth: []
+    parameters:
+      - $ref: '../components/parameters/pagination.yaml#/RequestId'
+      - $ref: '../components/parameters/pagination.yaml#/Page'
+      - $ref: '../components/parameters/pagination.yaml#/Limit'
+      - $ref: '../components/parameters/pagination.yaml#/Sort'
+      - name: q
+        in: query
+        description: Case-insensitive supplier name search (maximum 200 characters).
+        schema: {type: string, maxLength: 200}
+      - name: city
+        in: query
+        schema: {type: string, maxLength: 100}
+      - name: is_active
+        in: query
+        description: Filter by active state.
+        schema: {type: boolean}
+    responses:
+      '200':
+        description: Paginated organization-scoped supplier list.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [success, data, pagination, meta]
+              properties:
+                success: {type: boolean, const: true}
+                data:
+                  type: array
+                  items:
+                    $ref: '../components/schemas/supplier.yaml#/SupplierListItem'
+                pagination:
+                  $ref: '../components/schemas/common.yaml#/PaginationMeta'
+                meta:
+                  $ref: '../components/schemas/common.yaml#/Meta'
+      '401': {$ref: '../components/responses/error.yaml#/Unauthorized'}
+      '403': {$ref: '../components/responses/error.yaml#/Forbidden'}
+      '429': {$ref: '../components/responses/error.yaml#/TooManyRequests'}
+      '500': {$ref: '../components/responses/error.yaml#/InternalError'}
+
+/suppliers/{id}:
+  parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  get:
+    operationId: suppliers.get
+    summary: Get a supplier
+    tags: [suppliers]
+    security:
+      - bearerAuth: []
+    responses:
+      '200':
+        description: Redacted supplier profile.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [success, data, meta]
+              properties:
+                success: {type: boolean, const: true}
+                data:
+                  $ref: '../components/schemas/supplier.yaml#/Supplier'
+                meta:
+                  $ref: '../components/schemas/common.yaml#/Meta'
+      '401': {$ref: '../components/responses/error.yaml#/Unauthorized'}
+      '403': {$ref: '../components/responses/error.yaml#/Forbidden'}
+      '404': {$ref: '../components/responses/error.yaml#/NotFound'}
+      '429': {$ref: '../components/responses/error.yaml#/TooManyRequests'}
+      '500': {$ref: '../components/responses/error.yaml#/InternalError'}
+  patch:
+    operationId: suppliers.update
+    summary: Update a supplier
+    tags: [suppliers]
+    security:
+      - bearerAuth: []
+    parameters:
+      - $ref: '../components/parameters/pagination.yaml#/IdempotencyKey'
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '../components/schemas/supplier.yaml#/UpdateSupplierRequest'
+    responses:
+      '200':
+        description: Updated supplier.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [success, data, meta]
+              properties:
+                success: {type: boolean, const: true}
+                data:
+                  $ref: '../components/schemas/supplier.yaml#/Supplier'
+                meta:
+                  $ref: '../components/schemas/common.yaml#/Meta'
+      '400': {$ref: '../components/responses/error.yaml#/BadRequest'}
+      '401': {$ref: '../components/responses/error.yaml#/Unauthorized'}
+      '403': {$ref: '../components/responses/error.yaml#/Forbidden'}
+      '404': {$ref: '../components/responses/error.yaml#/NotFound'}
+      '409': {$ref: '../components/responses/error.yaml#/Conflict'}
+      '429': {$ref: '../components/responses/error.yaml#/TooManyRequests'}
+      '500': {$ref: '../components/responses/error.yaml#/InternalError'}
+  delete:
+    operationId: suppliers.archive
+    summary: Archive a supplier
+    description: Soft-deletes and deactivates the supplier; historical purchase references are preserved.
+    tags: [suppliers]
+    security:
+      - bearerAuth: []
+    parameters:
+      - $ref: '../components/parameters/pagination.yaml#/IdempotencyKey'
+    responses:
+      '204': {description: Supplier archived.}
+      '401': {$ref: '../components/responses/error.yaml#/Unauthorized'}
+      '403': {$ref: '../components/responses/error.yaml#/Forbidden'}
+      '404': {$ref: '../components/responses/error.yaml#/NotFound'}
+      '409': {$ref: '../components/responses/error.yaml#/Conflict'}
+      '429': {$ref: '../components/responses/error.yaml#/TooManyRequests'}
+      '500': {$ref: '../components/responses/error.yaml#/InternalError'}

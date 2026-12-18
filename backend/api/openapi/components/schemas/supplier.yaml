@@ -1,0 +1,159 @@
+CreateSupplierRequest:
+  type: object
+  required: [code, name]
+  properties:
+    code:
+      type: string
+      minLength: 1
+      maxLength: 40
+      description: Organization-unique supplier code. Immutable after creation.
+    name:
+      type: string
+      minLength: 1
+      maxLength: 200
+    contact_person:
+      type: [string, 'null']
+      maxLength: 120
+    phone:
+      type: [string, 'null']
+      maxLength: 30
+    email:
+      type: [string, 'null']
+      maxLength: 255
+    address:
+      type: [string, 'null']
+      maxLength: 500
+    city:
+      type: [string, 'null']
+      maxLength: 100
+    country:
+      type: [string, 'null']
+      maxLength: 100
+    drug_license_no:
+      type: [string, 'null']
+      maxLength: 80
+    tin:
+      type: [string, 'null']
+      maxLength: 80
+      description: Stored as sensitive identifier; ordinary responses mask this value.
+    credit_limit:
+      type: [number, 'null']
+      minimum: 0
+      maximum: 99999999999.9999
+    credit_period_days:
+      type: [integer, 'null']
+      minimum: 0
+    is_active:
+      type: [boolean, 'null']
+      default: true
+
+UpdateSupplierRequest:
+  type: object
+  description: Every supplied field is optional. Omitted fields remain unchanged; explicit null clears a nullable field.
+  properties:
+    name:
+      type: string
+      minLength: 1
+      maxLength: 200
+    contact_person:
+      type: [string, 'null']
+      maxLength: 120
+    phone:
+      type: [string, 'null']
+      maxLength: 30
+    email:
+      type: [string, 'null']
+      maxLength: 255
+    address:
+      type: [string, 'null']
+      maxLength: 500
+    city:
+      type: [string, 'null']
+      maxLength: 100
+    country:
+      type: [string, 'null']
+      maxLength: 100
+    drug_license_no:
+      type: [string, 'null']
+      maxLength: 80
+    tin:
+      type: [string, 'null']
+      maxLength: 80
+    credit_limit:
+      type: [number, 'null']
+      minimum: 0
+      maximum: 99999999999.9999
+    credit_period_days:
+      type: [integer, 'null']
+      minimum: 0
+    is_active:
+      type: boolean
+
+Supplier:
+  type: object
+  required: [id, code, name, is_active, created_at, updated_at]
+  properties:
+    id:
+      type: string
+      format: uuid
+    code:
+      type: string
+    name:
+      type: string
+    contact_person:
+      type: [string, 'null']
+    phone:
+      type: [string, 'null']
+    email:
+      type: [string, 'null']
+    address:
+      type: [string, 'null']
+    city:
+      type: [string, 'null']
+    country:
+      type: [string, 'null']
+    drug_license_no:
+      type: [string, 'null']
+    tin:
+      type: [string, 'null']
+      description: Masked by the ordinary supplier response.
+    credit_limit:
+      type: [number, 'null']
+    credit_period_days:
+      type: [integer, 'null']
+    is_active:
+      type: boolean
+    created_at:
+      type: string
+      format: date-time
+    updated_at:
+      type: string
+      format: date-time
+
+SupplierListItem:
+  type: object
+  required: [id, code, name, is_active, created_at, updated_at]
+  properties:
+    id:
+      type: string
+      format: uuid
+    code:
+      type: string
+    name:
+      type: string
+    city:
+      type: [string, 'null']
+    country:
+      type: [string, 'null']
+    credit_limit:
+      type: [number, 'null']
+    credit_period_days:
+      type: [integer, 'null']
+    is_active:
+      type: boolean
+    created_at:
+      type: string
+      format: date-time
+    updated_at:
+      type: string
+      format: date-time
