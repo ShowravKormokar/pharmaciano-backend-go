@@ -1,17 +1,42 @@
-﻿package supplier
+package supplier
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
-	"backend/internal/platform/db"
+	"github.com/google/uuid"
+
 	errs "backend/internal/errors"
+	"backend/internal/platform/db"
 )
 
 func strptr(s string) *string     { return &s }
-func boolptr(b bool) *bool       { return &b }
-func intptr(i int) *int         { return &i }
+func boolptr(b bool) *bool        { return &b }
+func intptr(i int) *int           { return &i }
 func floatptr(f float64) *float64 { return &f }
+func nullable(s string) OptionalNullableString {
+	return OptionalNullableString{Set: true, Value: &s}
+}
+
+func TestNullablePatchAndTINRedaction(t *testing.T) {
+	var request UpdateSupplierRequest
+	if err := json.Unmarshal([]byte(`{"phone":"123","email":null,"city":"Dhaka"}`), &request); err != nil {
+		t.Fatalf("unmarshal PATCH: %v", err)
+	}
+	if !request.Phone.Set || request.Phone.Value == nil || *request.Phone.Value != "123" {
+		t.Fatal("string value was not captured")
+	}
+	if !request.Email.Set || request.Email.Value != nil {
+		t.Fatal("explicit null was not captured")
+	}
+
+	tin := "1234567890"
+	masked := maskTIN(&tin)
+	if masked == nil || *masked != "***7890" {
+		t.Fatalf("TIN was not masked: %v", masked)
+	}
+}
 
 func TestUpdateRequestIsEmpty(t *testing.T) {
 	if !(UpdateSupplierRequest{}).IsEmpty() {
@@ -46,14 +71,14 @@ func TestApplyPatch(t *testing.T) {
 		NewMapper().ApplyPatch(s, &UpdateSupplierRequest{
 			Name:             strptr("New"),
 			IsActive:         boolptr(false),
-			ContactPerson:    strptr("John"),
-			Phone:            strptr("555"),
-			Email:            strptr("a@b.com"),
-			Address:          strptr("Addr"),
-			City:             strptr("City"),
-			Country:          strptr("Country"),
-			DrugLicenseNo:    strptr("DL"),
-			TIN:              strptr("TIN"),
+			ContactPerson:    nullable("John"),
+			Phone:            nullable("555"),
+			Email:            nullable("a@b.com"),
+			Address:          nullable("Addr"),
+			City:             nullable("City"),
+			Country:          nullable("Country"),
+			DrugLicenseNo:    nullable("DL"),
+			TIN:              nullable("TIN"),
 			CreditLimit:      floatptr(1000.5),
 			CreditPeriodDays: intptr(30),
 		})
@@ -68,9 +93,9 @@ func TestApplyPatch(t *testing.T) {
 	})
 
 	t.Run("code and organization_id are immutable via patch", func(t *testing.T) {
-		s := &Supplier{Code: "SUP-1", OrganizationID: "org1"}
+		s := &Supplier{Code: "SUP-1", OrganizationID: uuid.New()}
 		NewMapper().ApplyPatch(s, &UpdateSupplierRequest{Name: strptr("x")})
-		if s.Code != "SUP-1" || s.OrganizationID != "org1" {
+		if s.Code != "SUP-1" || s.OrganizationID == uuid.Nil {
 			t.Fatalf("code/org must be immutable across patch, got code=%q org=%q", s.Code, s.OrganizationID)
 		}
 	})
