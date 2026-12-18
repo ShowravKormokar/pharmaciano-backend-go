@@ -1,6 +1,8 @@
-﻿package supplier
+package supplier
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -43,18 +45,38 @@ type CreateSupplierRequest struct {
 // Every field is a pointer so an omitted field is distinguishable from an
 // explicit zero/false/empty value. Code is immutable and therefore absent.
 type UpdateSupplierRequest struct {
-	Name             *string  `json:"name"               validate:"omitempty,not_blank,max=200"`
-	ContactPerson    *string  `json:"contact_person"     validate:"omitempty,max=120"`
-	Phone            *string  `json:"phone"              validate:"omitempty,max=30"`
-	Email            *string  `json:"email"              validate:"omitempty,max=255"`
-	Address          *string  `json:"address"            validate:"omitempty,max=500"`
-	City             *string  `json:"city"               validate:"omitempty,max=100"`
-	Country          *string  `json:"country"            validate:"omitempty,max=100"`
-	DrugLicenseNo    *string  `json:"drug_license_no"    validate:"omitempty,max=80"`
-	TIN              *string  `json:"tin"                validate:"omitempty,max=80"`
-	CreditLimit      *float64 `json:"credit_limit"       validate:"omitempty,gte=0"`
-	CreditPeriodDays *int     `json:"credit_period_days" validate:"omitempty,gte=0"`
-	IsActive         *bool    `json:"is_active"          validate:"omitempty"`
+	Name             *string                `json:"name"               validate:"omitempty,not_blank,max=200"`
+	ContactPerson    OptionalNullableString `json:"contact_person"`
+	Phone            OptionalNullableString `json:"phone"`
+	Email            OptionalNullableString `json:"email"`
+	Address          OptionalNullableString `json:"address"`
+	City             OptionalNullableString `json:"city"`
+	Country          OptionalNullableString `json:"country"`
+	DrugLicenseNo    OptionalNullableString `json:"drug_license_no"`
+	TIN              OptionalNullableString `json:"tin"`
+	CreditLimit      *float64               `json:"credit_limit"       validate:"omitempty,gte=0"`
+	CreditPeriodDays *int                   `json:"credit_period_days" validate:"omitempty,gte=0"`
+	IsActive         *bool                  `json:"is_active"          validate:"omitempty"`
+}
+
+// OptionalNullableString distinguishes omitted fields, explicit nulls, and values.
+type OptionalNullableString struct {
+	Set   bool
+	Value *string
+}
+
+func (v *OptionalNullableString) UnmarshalJSON(data []byte) error {
+	v.Set = true
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		v.Value = nil
+		return nil
+	}
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	v.Value = &value
+	return nil
 }
 
 // IsEmpty reports whether the PATCH carries no changes, letting the service
@@ -74,22 +96,22 @@ func (r UpdateSupplierRequest) IsEmpty() bool {
 // or full sensitive identifiers. TIN is redacted here; a dedicated banking
 // route (future scope) is the only place full values appear.
 type SupplierResponse struct {
-	ID                uuid.UUID  `json:"id"`
-	Code              string     `json:"code"`
-	Name              string     `json:"name"`
-	ContactPerson    *string    `json:"contact_person,omitempty"`
-	Phone            *string    `json:"phone,omitempty"`
-	Email            *string    `json:"email,omitempty"`
-	Address          *string    `json:"address,omitempty"`
-	City             *string    `json:"city,omitempty"`
-	Country          *string    `json:"country,omitempty"`
-	DrugLicenseNo    *string    `json:"drug_license_no,omitempty"`
-	TIN              *string    `json:"tin,omitempty"`
-	CreditLimit      *float64   `json:"credit_limit,omitempty"`
-	CreditPeriodDays *int       `json:"credit_period_days,omitempty"`
-	IsActive         bool       `json:"is_active"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID               uuid.UUID `json:"id"`
+	Code             string    `json:"code"`
+	Name             string    `json:"name"`
+	ContactPerson    *string   `json:"contact_person,omitempty"`
+	Phone            *string   `json:"phone,omitempty"`
+	Email            *string   `json:"email,omitempty"`
+	Address          *string   `json:"address,omitempty"`
+	City             *string   `json:"city,omitempty"`
+	Country          *string   `json:"country,omitempty"`
+	DrugLicenseNo    *string   `json:"drug_license_no,omitempty"`
+	TIN              *string   `json:"tin,omitempty"`
+	CreditLimit      *float64  `json:"credit_limit,omitempty"`
+	CreditPeriodDays *int      `json:"credit_period_days,omitempty"`
+	IsActive         bool      `json:"is_active"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // ListItem is the compact projection returned by GET /suppliers.
@@ -97,16 +119,16 @@ type SupplierResponse struct {
 // Narrow projection: no contact/address/financial fields, so a list call
 // never pulls the wide supplier row or joins purchase/ledger data.
 type ListItem struct {
-	ID             uuid.UUID `json:"id"`
-	Code           string    `json:"code"`
-	Name           string    `json:"name"`
-	City           *string   `json:"city,omitempty"`
-	Country        *string   `json:"country,omitempty"`
-	CreditLimit    *float64  `json:"credit_limit,omitempty"`
-	CreditPeriodDays *int    `json:"credit_period_days,omitempty"`
-	IsActive       bool      `json:"is_active"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID               uuid.UUID `json:"id"`
+	Code             string    `json:"code"`
+	Name             string    `json:"name"`
+	City             *string   `json:"city,omitempty"`
+	Country          *string   `json:"country,omitempty"`
+	CreditLimit      *float64  `json:"credit_limit,omitempty"`
+	CreditPeriodDays *int      `json:"credit_period_days,omitempty"`
+	IsActive         bool      `json:"is_active"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // ---------------------------------------------------------------------------
