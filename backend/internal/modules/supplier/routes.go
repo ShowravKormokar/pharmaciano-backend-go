@@ -1,4 +1,4 @@
-﻿package supplier
+package supplier
 
 import (
 	"github.com/gin-gonic/gin"
