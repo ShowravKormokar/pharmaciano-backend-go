@@ -156,6 +156,7 @@ type AsynqConfig struct {
 	Retry          struct {
 		MaxRetries   int           `mapstructure:"max_retries"`
 		InitialDelay time.Duration `mapstructure:"initial_delay"`
+		MaxDelay     time.Duration `mapstructure:"max_delay"`
 	} `mapstructure:"retry"`
 	DeadLetterTTL time.Duration `mapstructure:"dead_letter_ttl"`
 }
