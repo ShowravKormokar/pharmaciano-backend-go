@@ -3,8 +3,10 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"backend/internal/platform/outbox"
@@ -24,19 +26,29 @@ type ReportService interface {
 }
 
 // NewReportTaskHandler constructs a handler for report generation outbox events.
-func NewReportTaskHandler(svc ReportService, log *zap.Logger) outbox.Handler {
+func NewReportTaskHandler(svc ReportService, log *zap.Logger) (outbox.Handler, error) {
 	if svc == nil {
-		panic("report task handler: service is required")
+		return nil, errors.New("report task handler: service is required")
 	}
 	if log == nil {
 		log = zap.NewNop()
 	}
 	h := &ReportTaskHandler{svc: svc, log: log}
-	return h.Handle
+	return h.Handle, nil
 }
 
 // Handle processes a single report.requested outbox event.
 func (h *ReportTaskHandler) Handle(ctx context.Context, event outbox.Event) error {
+	if event.EventType != "report.requested" {
+		return fmt.Errorf("report task: unexpected event type %q", event.EventType)
+	}
+	if event.SchemaVersion != 1 {
+		return fmt.Errorf("report task: unsupported event schema version %d", event.SchemaVersion)
+	}
+	if event.OrganizationID == uuid.Nil {
+		return errors.New("report task: event organization is required")
+	}
+
 	var payload struct {
 		JobID        string `json:"job_id"`
 		Organization string `json:"organization"`
@@ -47,20 +59,28 @@ func (h *ReportTaskHandler) Handle(ctx context.Context, event outbox.Event) erro
 	if payload.JobID == "" {
 		return fmt.Errorf("report task: missing job_id in payload")
 	}
-	if payload.Organization == "" {
-		return fmt.Errorf("report task: missing organization in payload")
+	jobID, err := uuid.Parse(payload.JobID)
+	if err != nil {
+		return fmt.Errorf("report task: invalid job_id in payload: %w", err)
 	}
-	if err := h.svc.Execute(ctx, payload.Organization, payload.JobID); err != nil {
+	organizationID, err := uuid.Parse(payload.Organization)
+	if err != nil {
+		return fmt.Errorf("report task: invalid organization in payload: %w", err)
+	}
+	if organizationID != event.OrganizationID {
+		return errors.New("report task: payload organization does not match outbox event")
+	}
+	if err := h.svc.Execute(ctx, organizationID.String(), jobID.String()); err != nil {
 		h.log.Error("report task execution failed",
 			zap.String("event_id", event.ID.String()),
-			zap.String("job_id", payload.JobID),
+			zap.String("job_id", jobID.String()),
 			zap.Error(err),
 		)
 		return err
 	}
 	h.log.Info("report task executed",
 		zap.String("event_id", event.ID.String()),
-		zap.String("job_id", payload.JobID),
+		zap.String("job_id", jobID.String()),
 	)
 	return nil
 }
