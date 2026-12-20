@@ -109,6 +109,7 @@ asynq:
   retry:
     max_retries: 25
     initial_delay: 1m
+    max_delay: 15m
   dead_letter_ttl: 168h    # 7 days
 
 jwt:
