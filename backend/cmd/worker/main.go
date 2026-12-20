@@ -175,8 +175,11 @@ func run() error {
 			salesReader := reportports.NewSalesStore(database)
 			reportSvc := report.NewService(reportRepo, salesReader, reportStore, outboxStore,
 				reportRegistry, cfg.Report, loggr, metrics)
-			if rerr := registry.Register("report.requested",
-				handlers.NewReportTaskHandler(reportSvc, loggr)); rerr != nil {
+			reportTaskHandler, rerr := handlers.NewReportTaskHandler(reportSvc, loggr)
+			if rerr != nil {
+				return fmt.Errorf("report task handler init: %w", rerr)
+			}
+			if rerr := registry.Register("report.requested", reportTaskHandler); rerr != nil {
 				return fmt.Errorf("report task handler registration: %w", rerr)
 			}
 		}
