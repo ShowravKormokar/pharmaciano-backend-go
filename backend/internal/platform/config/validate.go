@@ -85,6 +85,10 @@ func (c *Config) Validate() error {
 		if c.Asynq.RedisDB < 0 || c.Asynq.Retry.MaxRetries < 0 {
 			errs.add("asynq.redis_db and asynq.retry.max_retries must be non-negative")
 		}
+		if c.Asynq.Retry.InitialDelay <= 0 ||
+			c.Asynq.Retry.MaxDelay < c.Asynq.Retry.InitialDelay {
+			errs.add("asynq.retry.initial_delay must be positive and max_delay must be >= initial_delay")
+		}
 		if c.Outbox.PollInterval <= 0 || c.Outbox.PollInterval > time.Minute {
 			errs.add("outbox.poll_interval must be > 0 and ≤ 1m")
 		}
