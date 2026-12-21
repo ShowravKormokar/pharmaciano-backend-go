@@ -42,9 +42,9 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup, mw *middleware.Middleware)
 			append(mw.Protected(constants.ModuleMedicines, action), handler)...)
 	}
 	write := func(action string, handler gin.HandlerFunc) []gin.HandlerFunc {
-		return append([]gin.HandlerFunc{mw.RateLimit("auth_write")},
-			append(mw.Protected(constants.ModuleMedicines, action),
-				mw.Idempotency(), mw.Audit(), handler)...)
+		handlers := mw.Protected(constants.ModuleMedicines, action)
+		handlers = append(handlers, mw.SuperAdminOnly(), mw.Idempotency(), mw.Audit(), handler)
+		return append([]gin.HandlerFunc{mw.RateLimit("auth_write")}, handlers...)
 	}
 	search := func(action string, handler gin.HandlerFunc) []gin.HandlerFunc {
 		return append([]gin.HandlerFunc{mw.RateLimit("search")},
