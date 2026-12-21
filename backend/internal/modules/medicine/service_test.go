@@ -289,6 +289,33 @@ func TestMapMedicineReadErrorMapsACursorToInvalidCursor(t *testing.T) {
 	}
 }
 
+func TestMapMedicineReadErrorSanitizesInvalidRepositoryRequests(t *testing.T) {
+	mapped := errs.As(mapMedicineReadError(fmt.Errorf("%w: internal repository detail", ErrInvalidRequest)))
+	if mapped == nil || mapped.Message != "invalid medicine query" {
+		t.Fatalf("unexpected public error: %+v", mapped)
+	}
+	if strings.Contains(mapped.Message, "internal repository detail") {
+		t.Fatalf("repository detail leaked in public message: %q", mapped.Message)
+	}
+
+	for _, mapError := range []func(error) error{mapMedicineWriteError, mapLookupError} {
+		mapped := errs.As(mapError(fmt.Errorf("%w: internal repository detail", ErrInvalidRequest)))
+		if mapped == nil || strings.Contains(mapped.Message, "internal repository detail") {
+			t.Fatalf("repository detail leaked through error mapper: %+v", mapped)
+		}
+	}
+}
+
+func TestMapMedicineReadErrorExplainsCursorSortLimit(t *testing.T) {
+	mapped := errs.As(mapMedicineReadError(ErrCursorSortFields))
+	if mapped == nil || mapped.Message != "cursor pagination supports a single sort field" {
+		t.Fatalf("unexpected public error: %+v", mapped)
+	}
+	if len(mapped.Details) != 1 || mapped.Details[0].Field != "sort" {
+		t.Fatalf("expected a safe sort field detail, got %+v", mapped.Details)
+	}
+}
+
 // TestMapMedicineWriteErrorMapsUniqueViolationsToConflict is the duplicate
 // SKU/barcode case (contract §10, "map unique violations to stable conflict
 // errors").
