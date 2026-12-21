@@ -108,7 +108,7 @@ var systemRolePriorities = map[string]int{
 // systemRoleDescriptions documents each seeded role in the catalogue.
 var systemRoleDescriptions = map[string]string{
 	constants.RoleSuperAdmin:    "Platform super administrator — unrestricted access (break-glass).",
-	constants.RoleAdmin:         "Organization administrator — full control of the tenant except platform-level organization management.",
+	constants.RoleAdmin:         "Organization administrator — tenant administration except platform-level organization management and central medicine catalog writes.",
 	constants.RoleBranchManager: "Branch manager — runs a branch's day-to-day sales, inventory and purchasing.",
 	constants.RoleAccountant:    "Accountant — ledger, payments and financial reporting.",
 	constants.RolePharmacist:    "Pharmacist — dispensing, medicine and stock stewardship.",
@@ -135,8 +135,9 @@ func systemRoleMatrix() map[string][]grantSpec {
 	m[constants.RoleSuperAdmin] = allModuleSpecs()
 
 	// ADMIN — full tenant administration, minus platform-level organization
-	// management (creating/deleting organizations is SUPER_ADMIN territory).
-	m[constants.RoleAdmin] = allModuleSpecsExcept(constants.ModuleOrganizations)
+	// management and central medicine catalog writes.
+	m[constants.RoleAdmin] = allModuleSpecsExcept(constants.ModuleOrganizations, constants.ModuleMedicines)
+	m[constants.RoleAdmin] = append(m[constants.RoleAdmin], grantSpec{module: constants.ModuleMedicines, actions: view})
 
 	// BRANCH_MANAGER — a branch's day-to-day operations.
 	m[constants.RoleBranchManager] = []grantSpec{
@@ -179,7 +180,7 @@ func systemRoleMatrix() map[string][]grantSpec {
 
 	// PHARMACIST — dispensing and medicine/stock stewardship.
 	m[constants.RolePharmacist] = []grantSpec{
-		{module: constants.ModuleMedicines, actions: []string{constants.ActionView, constants.ActionUpdate}},
+		{module: constants.ModuleMedicines, actions: view},
 		{module: constants.ModuleInventory, actions: []string{constants.ActionView, constants.ActionAdjust}},
 		{module: constants.ModuleSales, actions: []string{constants.ActionCreate, constants.ActionView}},
 		{module: constants.ModuleSalesReturns, actions: []string{constants.ActionCreate, constants.ActionView}},
