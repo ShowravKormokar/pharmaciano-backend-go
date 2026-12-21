@@ -321,7 +321,7 @@ type WebSocketConfig struct {
 type PaginationConfig struct {
 	DefaultLimit     int    `mapstructure:"default_limit"`
 	MaxLimit         int    `mapstructure:"max_limit"`
-	CursorSigningKey string `mapstructure:"cursor_signing_key"` //CursorSecret/cursor_secret_env
+	CursorSigningKey string `mapstructure:"cursor_signing_key"` // CURSOR_SIGNING_KEY; shared by all API instances
 }
 
 type AIConfig struct {
