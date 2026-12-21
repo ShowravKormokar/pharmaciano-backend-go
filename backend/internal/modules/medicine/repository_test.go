@@ -81,8 +81,8 @@ func TestResolveMedicineSort(t *testing.T) {
 			{Field: "name"},
 			{Field: "sku"},
 		})
-		if !errors.Is(err, ErrInvalidRequest) {
-			t.Fatalf("expected ErrInvalidRequest, got %v", err)
+		if !errors.Is(err, ErrInvalidRequest) || !errors.Is(err, ErrCursorSortFields) {
+			t.Fatalf("expected cursor sort field error, got %v", err)
 		}
 	})
 }
