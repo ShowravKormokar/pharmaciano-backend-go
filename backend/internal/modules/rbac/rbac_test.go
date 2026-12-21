@@ -224,6 +224,27 @@ func TestSystemRoleMatrix_SuperAdminSpansEverything(t *testing.T) {
 			t.Error("ADMIN must not receive organization-management grants")
 		}
 	}
+
+	for role, specs := range m {
+		if role == constants.RoleSuperAdmin {
+			continue
+		}
+		for _, spec := range specs {
+			if spec.module != constants.ModuleMedicines {
+				continue
+			}
+			actions := spec.actions
+			if len(actions) == 0 {
+				actions = constants.AllActions
+			}
+			for _, action := range actions {
+				switch action {
+				case constants.ActionCreate, constants.ActionUpdate, constants.ActionDelete, constants.ActionImport:
+					t.Errorf("%s must not receive medicine write grant %q", role, action)
+				}
+			}
+		}
+	}
 }
 
 // --- Service helpers ---------------------------------------------------------
