@@ -1280,8 +1280,17 @@ func mapMedicineReadError(err error) error {
 		return errs.NotFound("medicine")
 	case errors.Is(err, ErrInvalidCursor):
 		return errs.New(errs.CodeInvalidCursor, "the cursor is malformed or was issued for a different query")
+	case errors.Is(err, ErrCursorSortFields):
+		return errs.Validation(
+			"cursor pagination supports a single sort field",
+			errs.FieldError{
+				Field:   "sort",
+				Rule:    "single_sort_field",
+				Message: "use one sort field when requesting a cursor",
+			},
+		)
 	case errors.Is(err, ErrInvalidRequest):
-		return errs.Validation(err.Error())
+		return errs.Validation("invalid medicine query")
 	default:
 		return errs.DatabaseError(err)
 	}
@@ -1316,7 +1325,7 @@ func mapMedicineWriteError(err error) error {
 		}
 		return errs.Validation("a referenced record does not exist")
 	case errors.Is(err, ErrInvalidRequest):
-		return errs.Validation(err.Error())
+		return errs.Validation("invalid medicine request")
 	default:
 		return errs.DatabaseError(err)
 	}
@@ -1336,7 +1345,7 @@ func mapLookupError(err error) error {
 	case errors.Is(err, ErrAmbiguousIdentifier):
 		return errs.Conflict("the identifier matches more than one active product")
 	case errors.Is(err, ErrInvalidRequest):
-		return errs.Validation(err.Error())
+		return errs.Validation("invalid medicine lookup request")
 	default:
 		return errs.DatabaseError(err)
 	}
