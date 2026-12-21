@@ -81,6 +81,10 @@ var (
 	// a query that fails its own validation.
 	ErrInvalidRequest = errors.New("medicine: invalid repository request")
 
+	// ErrCursorSortFields marks a cursor query with more than one explicit
+	// sort field. The cursor stores one sort-key boundary plus the id tie-breaker.
+	ErrCursorSortFields = fmt.Errorf("%w: cursor pagination supports exactly one sort field", ErrInvalidRequest)
+
 	// ErrInvalidCursor marks a cursor that cannot be trusted: malformed,
 	// tampered with, issued for another tenant or another filter set, or
 	// issued for a different sort order.
@@ -213,7 +217,7 @@ func resolveMedicineSort(fields []pagination.SortField) (medicineSortSpec, error
 		// A keyset cursor carries a single boundary value, so it can only
 		// describe one sort column. Multi-column ordering stays available
 		// through the offset list.
-		return medicineSortSpec{}, fmt.Errorf("%w: cursor pagination supports exactly one sort field", ErrInvalidRequest)
+		return medicineSortSpec{}, ErrCursorSortFields
 	}
 
 	field := fields[0].Field
