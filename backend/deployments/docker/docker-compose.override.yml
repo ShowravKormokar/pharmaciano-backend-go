@@ -1,6 +1,5 @@
-# Dev overrides — more ports, verbose logging, volume mounts
-# Usage: docker compose -f docker-compose.yml -f docker-compose.override.yml up
-# Or simply: docker compose up  (override is auto-loaded)
+# Local overrides — more ports, verbose logging, volume mounts
+# This file is auto-loaded. Adminer and Asynqmon remain opt-in with --profile dev.
 
 services:
   api:
@@ -46,29 +45,4 @@ services:
     ports:
       - "3100:3100"
 
-  # ── Dev tools (auto-started without --profile dev in local compose) ─────────
-  adminer:
-    image: adminer:latest
-    container_name: pharmaciano-adminer
-    restart: unless-stopped
-    ports:
-      - "8081:8080"
-    depends_on:
-      - postgres
-    networks:
-      - pharmaciano-net
-
-  asynqmon:
-    image: hibiken/asynqmon:latest
-    container_name: pharmaciano-asynqmon
-    restart: unless-stopped
-    ports:
-      - "8082:8080"
-    environment:
-      REDIS_ADDR: redis:6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-      REDIS_DB: 1
-    depends_on:
-      - redis
-    networks:
-      - pharmaciano-net
+  # Adminer and Asynqmon are defined in docker-compose.yml under the dev profile.
