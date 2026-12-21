@@ -49,9 +49,9 @@ type Middleware struct {
 	redis   *redis.Client
 	metrics *telemetry.Metrics
 
-	authn Authenticator
-	authz Authorizer
-	audit AuditSink
+	authn   Authenticator
+	authz   Authorizer
+	audit   AuditSink
 	toucher SessionToucher
 
 	// now is an injectable clock so time-sensitive middleware (rate limiting, token-bucket refills) are deterministic in tests. Defaults to time.Now.
@@ -171,6 +171,18 @@ func (m *Middleware) Protected(module, action string) []gin.HandlerFunc {
 		m.IdleSession(),
 		m.Tenant(),
 		m.RBAC(module, action),
+	}
+}
+
+// SuperAdminOnly restricts a route to the platform super-administrator role.
+// Mount it after Protected so the authenticated principal is already present.
+func (m *Middleware) SuperAdminOnly() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !appctx.IsSuperAdmin(c.Request.Context()) {
+			m.abortError(c, errs.Forbidden("super administrator role required"))
+			return
+		}
+		c.Next()
 	}
 }
 
