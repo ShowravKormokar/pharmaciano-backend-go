@@ -17,11 +17,11 @@ suspected.
 Run from `backend/deployments/docker/`:
 
 ```powershell
-docker compose ps -a
-docker compose logs --tail=200 api
-docker compose logs --tail=200 worker
-docker compose logs --tail=100 migrate
-docker compose logs --tail=100 seed
+docker compose --env-file ../../.env ps -a
+docker compose --env-file ../../.env logs --tail=200 api
+docker compose --env-file ../../.env logs --tail=200 worker
+docker compose --env-file ../../.env logs --tail=100 migrate
+docker compose --env-file ../../.env logs --tail=100 seed
 ```
 
 Probe services:
@@ -54,7 +54,7 @@ initialized API.
 
 ## API Runs but Requests Fail
 
-- `502` from Nginx: inspect API health and `docker compose logs nginx api`.
+- `502` from Nginx: inspect API health and `docker compose --env-file ../../.env logs nginx api`.
 - `503` from `/readyz`: inspect the readiness body and test dependencies.
 - `401`: verify the Bearer header, token expiry, issuer/audience, and session row.
 - `403`: inspect tenant scope and RBAC roles/permissions.
@@ -128,17 +128,17 @@ recovery plan. Add a new forward migration when possible.
 Stop application writers while retaining volumes:
 
 ```powershell
-docker compose stop api worker
+docker compose --env-file ../../.env stop api worker
 ```
 
 Restart after containment or repair:
 
 ```powershell
-docker compose up -d
-docker compose ps -a
+docker compose --env-file ../../.env up -d
+docker compose --env-file ../../.env ps -a
 ```
 
-Do not run `docker compose down -v` during an incident. It deletes named data
+Do not run `docker compose --env-file ../../.env down -v` during an incident. It deletes named data
 volumes and can destroy the only readily available database copy.
 
 ## Closure Checklist

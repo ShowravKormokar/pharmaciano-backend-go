@@ -13,12 +13,13 @@ monitoring, and an orchestrator-specific rollout policy.
 
 ## Docker Compose Startup
 
-Run from `backend/deployments/docker/`:
+Run from `backend/deployments/docker/`. Pass the backend-level `.env`
+explicitly; Compose otherwise looks for a file in the current directory:
 
 ```powershell
-docker compose config --quiet
-docker compose up -d --build
-docker compose ps -a
+docker compose --env-file ../../.env config --quiet
+docker compose --env-file ../../.env up -d --build
+docker compose --env-file ../../.env ps -a
 ```
 
 Startup order is:
@@ -28,16 +29,22 @@ PostgreSQL/Redis healthy -> migrate successful -> seed successful -> API/worker
 API healthy -> Nginx
 ```
 
+Adminer and Asynqmon are opt-in development tools. From `backend/`, run
+`make docker-up-dev` to include them. Adminer is at `http://localhost:8081`;
+connect with PostgreSQL server `postgres`, database/user `pharmaciano`, and the
+`DB_PASSWORD` from `.env`. Asynqmon is at `http://localhost:8082` and uses the
+worker's Redis database 1. Do not expose these unauthenticated tools publicly.
+
 The `migrate` service runs `cmd/migrate`; `seed` runs `cmd/seed`. API and worker
 do not start when either one-shot service fails.
 
 ## Verification
 
 ```powershell
-docker compose ps
-docker compose logs --tail=100 migrate
-docker compose logs --tail=100 seed
-docker compose logs --tail=100 api
+docker compose --env-file ../../.env ps
+docker compose --env-file ../../.env logs --tail=100 migrate
+docker compose --env-file ../../.env logs --tail=100 seed
+docker compose --env-file ../../.env logs --tail=100 api
 ```
 
 Expected API logs include `postgres pools ready`, `redis ready`, `http server
@@ -68,20 +75,28 @@ replicas.
 ## Configuration
 
 `internal/platform/config` loads base `config/config.yaml`, the environment
-overlay such as `config/config.docker.yaml`, and environment variables. Compose
-variable substitution uses the shell and the Compose-directory `.env` file.
+overlay such as `config/config.docker.yaml`, and environment variables. These
+Compose commands explicitly load `backend/.env`; keep `CURSOR_SIGNING_KEY`
+unique and stable across API instances.
+
+The PostgreSQL image applies `POSTGRES_PASSWORD` only when initializing an
+empty data directory. Changing `DB_PASSWORD` in `.env` does not rotate the
+password stored in an existing `postgres-data` volume. If they get out of
+sync, connect to PostgreSQL locally and use `\password pharmaciano` to set the
+role password to the current `DB_PASSWORD`; do not delete the volume to fix an
+authentication error unless its data is confirmed disposable.
 
 Validate the rendered configuration without printing secrets:
 
 ```powershell
-docker compose config --quiet
+docker compose --env-file ../../.env config --quiet
 ```
 
 ## Update and Rollback
 
 ```powershell
-docker compose build api worker migrate seed
-docker compose up -d
+docker compose --env-file ../../.env build api worker migrate seed
+docker compose --env-file ../../.env up -d
 ```
 
 Prefer rolling back the image while retaining a backward-compatible schema.
@@ -91,9 +106,9 @@ For a dirty failed migration, inspect logs and database state, take a backup,
 then force only the confirmed last good version:
 
 ```powershell
-docker compose logs migrate
-docker compose run --rm migrate ./migrate -force <last-known-good-version>
-docker compose run --rm migrate ./migrate -direction up
+docker compose --env-file ../../.env logs migrate
+docker compose --env-file ../../.env run --rm migrate ./migrate -force <last-known-good-version>
+docker compose --env-file ../../.env run --rm migrate ./migrate -direction up
 ```
 
 ## Shutdown and Cleanup
@@ -101,12 +116,12 @@ docker compose run --rm migrate ./migrate -direction up
 Stop services while retaining volumes:
 
 ```powershell
-docker compose down
+docker compose --env-file ../../.env down
 ```
 
-`docker compose down -v` deletes named PostgreSQL, Redis, and application data;
-use it only for disposable development data after confirming a backup is not
-needed.
+`docker compose --env-file ../../.env down -v` deletes named PostgreSQL, Redis,
+and application data; use it only for disposable development data after
+confirming a backup is not needed.
 
 ## Production Gaps
 
