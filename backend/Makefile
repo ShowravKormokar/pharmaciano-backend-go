@@ -300,12 +300,12 @@ migrate-force:
 # Docker
 #
 # The compose project lives in deployments/docker — its services reference
-# relative paths (nginx confs, prometheus configs, grafana dashboards) and a
-# local .env, so every docker* target cd's into that directory before invoking
-# compose. Without this, `docker compose up` from the repo root would find no
-# compose file and the nginx/config mounts would be mis-resolved.
+# relative paths (nginx confs, prometheus configs, grafana dashboards). Targets
+# run from that directory but explicitly load the backend-level .env so the
+# Compose interpolation values match the app's documented configuration.
 #
 #   make docker-up        boot the full stack (api+worker+db+redis+nginx+obs)
+#   make docker-up-dev    also start Adminer and Asynqmon (local development only)
 #   make docker-down      stop the stack
 #   make docker-logs      tail all service logs
 #   make docker-ps        show container status
@@ -313,26 +313,30 @@ migrate-force:
 # ------------------------------------------------------------------------------
 
 DOCKER_BASE := deployments/docker
+COMPOSE_ENV_FILE := ../../.env
 
 docker-up:
-	cd $(DOCKER_BASE) && docker compose up -d --build
+	cd $(DOCKER_BASE) && docker compose --env-file $(COMPOSE_ENV_FILE) up -d --build
+
+docker-up-dev:
+	cd $(DOCKER_BASE) && docker compose --env-file $(COMPOSE_ENV_FILE) --profile dev up -d --build
 
 docker-down:
-	cd $(DOCKER_BASE) && docker compose down
+	cd $(DOCKER_BASE) && docker compose --env-file $(COMPOSE_ENV_FILE) --profile dev down
 
 docker-logs:
-	cd $(DOCKER_BASE) && docker compose logs -f
+	cd $(DOCKER_BASE) && docker compose --env-file $(COMPOSE_ENV_FILE) logs -f
 
 docker-ps:
-	cd $(DOCKER_BASE) && docker compose ps
+	cd $(DOCKER_BASE) && docker compose --env-file $(COMPOSE_ENV_FILE) ps
 
 docker-build:
-	cd $(DOCKER_BASE) && docker compose build
+	cd $(DOCKER_BASE) && docker compose --env-file $(COMPOSE_ENV_FILE) build
 
 # To avoid port conflicts with a locally-running stack, target the compose
 # "dev" profile' set. Alias kept simple; see deployments/docker for full control.
 docker-verify:
-	cd $(DOCKER_BASE) && docker compose up -d --wait
+	cd $(DOCKER_BASE) && docker compose --env-file $(COMPOSE_ENV_FILE) up -d --wait
 	scripts/verify-api.sh
 
 # ------------------------------------------------------------------------------
