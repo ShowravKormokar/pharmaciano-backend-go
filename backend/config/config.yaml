@@ -144,6 +144,11 @@ password:
   require_digit: true
   require_symbol: true
   history_size: 5
+  pepper:
+    current_id: ""
+    current: ""
+    previous_id: ""
+    previous: ""
 
 session:
   idle_timeout: 30m
@@ -231,7 +236,7 @@ websocket:
 pagination:
   default_limit: 20
   max_limit: 100
-  # cursor_secret_env: JWT_SECRET
+  cursor_signing_key: "" # Set CURSOR_SIGNING_KEY; use the same secret across API instances.
 
 ai:
   enabled: false

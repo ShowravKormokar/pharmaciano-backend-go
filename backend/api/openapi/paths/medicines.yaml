@@ -16,7 +16,8 @@
       Creates a catalogue entry. The brand is required and carries the tenant
       scope: it must be an active brand of the caller's organization. Every
       dictionary reference must exist and be active. The SKU is unique among
-      non-deleted rows and is write-once. Requires medicines:create.
+      non-deleted rows and is write-once. Requires the SUPER_ADMIN role and
+      medicines:create.
     tags: [medicines]
     parameters:
       - $ref: '../components/parameters/pagination.yaml#/RequestId'
@@ -81,7 +82,8 @@
       together with the total count; a request with a cursor returns the next
       keyset page. The sort is restricted to the allow-listed fields
       (`name`, `display_name`, `sku`, `created_at`, `updated_at`) with an id
-      tie-breaker. Requires medicines:view.
+      tie-breaker. Offset pagination accepts multiple sort fields; cursor
+      pagination accepts exactly one sort field. Requires medicines:view.
     tags: [medicines]
     parameters:
       - $ref: '../components/parameters/pagination.yaml#/RequestId'
@@ -165,7 +167,8 @@
       barcode. This is not an exact lookup and it is not a clinical
       substitution aid: it returns candidates for a human to choose from, and
       the caller still has to resolve the exact variant before a sale. The
-      result set is keyset paginated. Requires medicines:view.
+      result set is keyset paginated and accepts exactly one sort field.
+      Requires medicines:view.
     tags: [medicines]
     parameters:
       - $ref: '../components/parameters/pagination.yaml#/RequestId'
@@ -330,8 +333,8 @@
       flag or to the import provenance requires a reason. Once the medicine is
       referenced by stock, purchases or sales, the strength, the pack size, the
       package conversion and the generic reference are protected: the change
-      is refused and a new identity has to be created instead. Requires
-      medicines:update.
+      is refused and a new identity has to be created instead. Requires the
+      SUPER_ADMIN role and medicines:update.
     tags: [medicines]
     parameters:
       - $ref: '../components/parameters/pagination.yaml#/RequestId'
@@ -388,7 +391,7 @@
       Archives a catalogue entry. The delete is a soft delete: history keeps
       its references. A medicine that stock, purchases or sales reference is
       not deleted at all — deactivate it instead (409). Requires
-      medicines:delete.
+      the SUPER_ADMIN role and medicines:delete.
     tags: [medicines]
     parameters:
       - $ref: '../components/parameters/pagination.yaml#/RequestId'
@@ -479,7 +482,8 @@
       - bearerAuth: []
     description: |
       Adds a sellable/stockable package to the medicine. The SKU is unique
-      among non-deleted rows and is write-once. Requires medicines:update.
+      among non-deleted rows and is write-once. Requires the SUPER_ADMIN role
+      and medicines:update.
     tags: [medicines]
     parameters:
       - $ref: '../components/parameters/pagination.yaml#/RequestId'
@@ -539,7 +543,8 @@
       sku and barcode are write-once. The conversion fields may only change
       while the variant is unused; once a purchase, an inventory movement or a
       sale references it, the change is refused (409) and a new variant has
-      to be created instead. Requires medicines:update.
+      to be created instead. Requires the SUPER_ADMIN role and
+      medicines:update.
     tags: [medicines]
     parameters:
       - $ref: '../components/parameters/pagination.yaml#/RequestId'
@@ -603,7 +608,7 @@
       Archives a package variant. An unused variant is soft-deleted; a variant
       that operational records reference is deactivated instead, so its
       identity stays resolvable and historical documents remain renderable.
-      Requires medicines:update.
+      Requires the SUPER_ADMIN role and medicines:update.
     tags: [medicines]
     parameters:
       - $ref: '../components/parameters/pagination.yaml#/RequestId'
@@ -701,7 +706,8 @@
       Binds a barcode to the medicine and, optionally, to one of its
       variants. The variant has to be a variant of the same medicine, and the
       code is unique among non-deleted rows: a duplicate is a conflict, never
-      a silent reassignment. Requires medicines:update.
+      a silent reassignment. Requires the SUPER_ADMIN role and
+      medicines:update.
     tags: [medicines]
     parameters:
       - $ref: '../components/parameters/pagination.yaml#/RequestId'
@@ -759,7 +765,8 @@
     description: |
       Deactivates a barcode assignment. The row is kept, so the history of what
       the code used to point at stays readable, and the code is never silently
-      transferred to another variant. Requires medicines:update.
+      transferred to another variant. Requires the SUPER_ADMIN role and
+      medicines:update.
     tags: [medicines]
     parameters:
       - $ref: '../components/parameters/pagination.yaml#/RequestId'
