@@ -16,8 +16,10 @@ or import/export job execution.
 
 ### 1.2 Ownership
 
-- Medicine owns `medicines`, `medicine_variants`, `medicine_barcodes`,
-  `medicine_price_history` (read-only).
+- Medicine owns `medicines`, `medicine_variants`, and `medicine_barcodes`.
+- The legacy `medicine_price_history` table is not served by Medicine; price
+  history belongs to Pricing and the API remains blocked until an approved
+  Pricing adapter exists.
 - It does NOT own stock (Inventory), pricing (Pricing), purchase cost (Purchase),
   or brand/supplier master data (those are separate modules).
 - Brand's organization determines tenant scope (medicines table has no
@@ -25,8 +27,10 @@ or import/export job execution.
 
 ### 1.3 Module Status
 
-Implemented and mounted. Provides CRUD, search, lookup, variants, barcodes, and
-price-history (blocked pending pricing adapter).
+Implemented and mounted. Provides catalogue CRUD, search, exact lookup,
+variants, and barcodes. Composition/revision history and import/export are
+target-contract capabilities, not implemented APIs. Price history is blocked
+pending a Pricing adapter.
 
 ------------------------------------------------------------------------
 
@@ -38,7 +42,7 @@ price-history (blocked pending pricing adapter).
 - Bounded text search and exact lookup.
 - Variant management (add, update, archive).
 - Barcode management (add, deactivate).
-- Price history (read-only, blocked until pricing adapter).
+- Price-history compatibility route (returns 501 until a Pricing adapter exists).
 
 ### 2.2 Out of scope
 
@@ -87,6 +91,9 @@ Sale -> Medicine (product lookup)
 ### 3.2 RBAC permissions
 
 - `medicines:view`, `medicines:create`, `medicines:update`, `medicines:delete`
+- All reads require the matching permission. Every medicine write additionally
+  requires the `SUPER_ADMIN` role; having a write permission alone is not
+  sufficient.
 
 ### 3.3 Rate policies
 
@@ -103,8 +110,18 @@ core platform module.
 
 ### 4.2 Cursor pagination
 
-Medicine uses signed cursor pagination for list/search. Requires cursor signing
-key at construction.
+List requests without `cursor` use offset pagination and allow the shared
+multi-field `sort` syntax. List requests with `cursor`, and all search requests,
+use signed keyset pagination and allow exactly one sort field. The cursor
+contains one sort-key boundary plus an ID tie-breaker; a multi-field cursor
+request returns a field-level 400 validation error. Configure the same
+`CURSOR_SIGNING_KEY` for every API replica and restart; cursor key rotation
+invalidates outstanding cursors.
+
+Docker Compose intentionally has no default signing key. Generate a unique
+secret (for example `openssl rand -hex 32`) and put it in the Compose
+environment or `.env` file before starting the stack. Do not reuse the example
+value from an old deployment; changing the key invalidates cursors.
 
 ------------------------------------------------------------------------
 
@@ -118,8 +135,8 @@ key at construction.
   barcode, pack size, units per pack/strip.
 - `medicine_barcodes` --- barcode records with type (EAN13, EAN8, UPC,
   CODE128, QR, OTHER).
-- `medicine_price_history` --- read-only price history (pricing owns
-  authoritative price books).
+- `medicine_price_history` --- legacy schema only; not exposed by the Medicine
+  API because Pricing owns authoritative price books and history.
 
 ### 5.2 Key invariants
 
@@ -144,7 +161,8 @@ key at construction.
 
 - Medicine CRUD request rates.
 - Search/lookup latency.
-- Cursor pagination decode errors.
+- `medicine_operations_total` by operation/outcome. Correlate API errors using
+the response `meta.request_id`, also included in error logs.
 - Barcode uniqueness violations.
 
 ### 6.3 Price history
@@ -161,6 +179,8 @@ an approved Pricing interface exists. Do not expose without pricing adapter.
 | 404 on medicine | Cross-tenant or archived | Verify brand org scope; check soft-delete |
 | 409 on create | Duplicate SKU or barcode | Use unique values |
 | Cursor decode errors | Invalid/tampered cursor | Re-issue query without cursor |
+| Cursor sort validation | More than one `sort` field with a cursor | Use one sort field for cursor/list search; omit `cursor` to use multi-field offset sorting |
+| The exact repository error from the incident | Usually a cursor request with multiple sort fields; bare list requests cannot reach that code path | Check the complete request URL for `cursor` and `sort`; if both are absent, compare the running container image with the source and rebuild/recreate the API container |
 | Search returns empty | Query too short or no matches | Check min query length and data |
 | Price history 501 | Pricing adapter not wired | Expected; do not enable without pricing module |
 
@@ -176,9 +196,10 @@ an approved Pricing interface exists. Do not expose without pricing adapter.
 
 ## 9. Release Procedure
 
-1. Apply all Medicine migrations.
+1. Apply all current migrations.
 2. Run `go build ./...` and `go test ./internal/modules/medicine/...`.
-3. Verify cursor signing key is configured.
+3. Generate and verify `CURSOR_SIGNING_KEY` is configured consistently across
+   API replicas and supporting Compose services.
 4. Smoke test CRUD, search, lookup, variant, barcode flows.
 
 ------------------------------------------------------------------------

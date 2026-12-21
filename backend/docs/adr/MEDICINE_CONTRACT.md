@@ -396,63 +396,63 @@ needs an owner, invariant, validation rule, and consuming workflow.
 
 ## 8. API contract
 
-The route inventory below preserves the supplied draft. **Verify rate
-names against the actual limiter registry.** The MasterData review
-identified a mismatch between draft names
-(`rate_auth_read`/`rate_auth_write`) and configured names
-(`auth_read`/`auth_write`). Never use an unregistered policy key.
+This table is the target contract, not a claim that every route is
+implemented. The mounted route inventory is maintained in
+`docs/runbook/MEDICINE.md`; import/export are not currently mounted. Use the
+registered rate policies `auth_read`, `auth_write`, and `search` for the
+implemented routes; never use an unregistered policy key.
 
   ----------------------------------------------------------------------------------------------------------------------
-  Method & path                                           Rate (verify)       Permission           Behavior
+  Method & path                                           Rate policy         Permission           Behavior
   ------------------------------------------------------- ------------------- -------------------- ---------------------
-  `POST /api/v1/medicines`                                `rate_auth_write`   `medicines:create`   Create aggregate;
+  `POST /api/v1/medicines`                                `auth_write`        `medicines:create`   Create aggregate;
                                                                                                    composition/initial
                                                                                                    variants/revision
                                                                                                    transactionally
 
-  `GET /api/v1/medicines`                                 `rate_auth_read`    `medicines:view`     Bounded paginated
+  `GET /api/v1/medicines`                                 `auth_read`         `medicines:view`     Bounded paginated
                                                                                                    list
 
-  `GET /api/v1/medicines/{id}`                            `rate_auth_read`    `medicines:view`     Detail with joined
+  `GET /api/v1/medicines/{id}`                            `auth_read`         `medicines:view`     Detail with joined
                                                                                                    reference labels
 
-  `PATCH /api/v1/medicines/{id}`                          `rate_auth_write`   `medicines:update`   Partial update of
+  `PATCH /api/v1/medicines/{id}`                          `auth_write`        `medicines:update`   Partial update of
                                                                                                    allow-listed fields
 
-  `PUT /api/v1/medicines/{id}`                            `rate_auth_write`   `medicines:update`   Full replacement only
+  `PUT /api/v1/medicines/{id}`                            `auth_write`        `medicines:update`   Full replacement only
                                                                                                    if optional/null
                                                                                                    semantics are fully
                                                                                                    defined; otherwise
                                                                                                    defer
 
-  `DELETE /api/v1/medicines/{id}`                         `rate_auth_write`   `medicines:delete`   Soft-delete/archive
+  `DELETE /api/v1/medicines/{id}`                         `auth_write`        `medicines:delete`   Soft-delete/archive
                                                                                                    with reference checks
 
-  `GET /api/v1/medicines/search?q=`                       `rate_search`       `medicines:view`     Bounded text search;
+  `GET /api/v1/medicines/search?q=`                       `search`            `medicines:view`     Bounded text search;
                                                                                                    not exact lookup
 
-  `POST /api/v1/medicines/lookup`                         `rate_auth_read`    `medicines:view`     Exactly one barcode
+  `POST /api/v1/medicines/lookup`                         `auth_read`         `medicines:view`     Exactly one barcode
                                                                                                    or SKU
 
-  `GET /api/v1/medicines/{id}/variants`                   `rate_auth_read`    `medicines:view`     List variants
+  `GET /api/v1/medicines/{id}/variants`                   `auth_read`         `medicines:view`     List variants
 
-  `POST /api/v1/medicines/{id}/variants`                  `rate_auth_write`   `medicines:update`   Add variant
+  `POST /api/v1/medicines/{id}/variants`                  `auth_write`        `medicines:update`   Add variant
 
-  `PATCH /api/v1/medicines/{id}/variants/{variant_id}`    `rate_auth_write`   `medicines:update`   Update permitted
+  `PATCH /api/v1/medicines/{id}/variants/{variant_id}`    `auth_write`        `medicines:update`   Update permitted
                                                                                                    fields; protect
                                                                                                    conversion
 
-  `DELETE /api/v1/medicines/{id}/variants/{variant_id}`   `rate_auth_write`   `medicines:update`   Deactivate/archive
+  `DELETE /api/v1/medicines/{id}/variants/{variant_id}`   `auth_write`        `medicines:update`   Deactivate/archive
 
-  `GET /api/v1/medicines/{id}/barcodes`                   `rate_auth_read`    `medicines:view`     List barcodes
+  `GET /api/v1/medicines/{id}/barcodes`                   `auth_read`         `medicines:view`     List barcodes
 
-  `POST /api/v1/medicines/{id}/barcodes`                  `rate_auth_write`   `medicines:update`   Add variant barcode
+  `POST /api/v1/medicines/{id}/barcodes`                  `auth_write`        `medicines:update`   Add variant barcode
 
-  `DELETE /api/v1/medicines/{id}/barcodes/{bc_id}`        `rate_auth_write`   `medicines:update`   Deactivate
+  `DELETE /api/v1/medicines/{id}/barcodes/{bc_id}`        `auth_write`        `medicines:update`   Deactivate
                                                                                                    assignment; preserve
                                                                                                    history
 
-  `GET /api/v1/medicines/{id}/price-history`              `rate_auth_read`    `medicines:view`     Pricing adapter only;
+  `GET /api/v1/medicines/{id}/price-history`              `auth_read`         `medicines:view`     Pricing adapter only;
                                                                                                    block if
                                                                                                    owner/interface is
                                                                                                    absent
@@ -484,8 +484,8 @@ identified a mismatch between draft names
     accept tenant IDs in request bodies as authority.
 -   Every route, job status and download must enforce scope and
     permission.
--   Verify exact configured rate-policy names. Draft labels are not
-    proof of runtime configuration.
+-   Use the registered `auth_read`, `auth_write`, and `search` rate-policy
+    names for the mounted routes; draft labels are not runtime configuration.
 
 ### 8.2 Filters and lookup
 
@@ -495,6 +495,14 @@ Validate UUIDs/booleans, query length, page size, sort key and
 direction. Use deterministic ordering with a unique tie-breaker.
 Distinguish omitted boolean from `false`; never accept raw SQL
 sort/filter expressions.
+
+The list endpoint uses offset pagination when `cursor` is absent and supports
+the shared multi-field sort syntax there. A request with `cursor` uses keyset
+pagination and currently accepts exactly one sort field because its signed
+boundary stores one sort key plus the unique ID tie-breaker. Search is always
+cursor-paginated and has the same one-sort-field limit. Return a stable,
+field-level validation message for violations; do not expose repository or
+database error text in the response.
 
 Lookup request must contain exactly one of `barcode` or `sku`. Zero
 matches returns not found; multiple active matches returns an
