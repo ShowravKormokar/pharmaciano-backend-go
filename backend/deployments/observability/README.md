@@ -38,12 +38,14 @@
 
 ## Quick Start
 
+Run these commands from `backend/deployments/docker/`:
+
 ```bash
 # Start the full stack
-docker compose up -d
+docker compose --env-file ../../.env up -d
 
 # Start with dev tools (adminer, asynqmon)
-docker compose --profile dev up -d
+docker compose --env-file ../../.env --profile dev up -d
 ```
 
 ## Service URLs
@@ -61,7 +63,19 @@ docker compose --profile dev up -d
 | Adminer*       | http://localhost:8081      | DB management (dev profile)      |
 | Asynqmon*      | http://localhost:8082      | Job queue viewer (dev profile)   |
 
-*Dev profile only: `docker compose --profile dev up -d`
+*Dev profile only: `docker compose --env-file ../../.env --profile dev up -d`
+
+The database and queue UIs are development-only:
+
+- **Adminer:** http://localhost:8081 — choose **PostgreSQL**, server `postgres`,
+  database `pharmaciano`, user `pharmaciano`, and the `DB_PASSWORD` from
+  `backend/.env`.
+- **Asynqmon:** http://localhost:8082 — connects to Redis database 1, the queue
+  database used by the worker.
+
+PostgreSQL itself is exposed on `localhost:5432` for tools such as `psql` or
+DBeaver. Do not expose Adminer or Asynqmon publicly; they have no app-level
+authentication.
 
 ## Grafana Dashboards
 
@@ -246,7 +260,7 @@ command:
 Set via environment variable:
 
 ```bash
-GRAFANA_ADMIN_PASSWORD=your-secure-password docker compose up -d
+GRAFANA_ADMIN_PASSWORD=your-secure-password docker compose --env-file ../../.env up -d
 ```
 
 ### Prometheus Metrics Auth
