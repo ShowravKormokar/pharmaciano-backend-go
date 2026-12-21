@@ -69,6 +69,7 @@ func Error(c *gin.Context, log *zap.Logger, err error) {
 
 	if log != nil {
 		fields := []zap.Field{
+			zap.String("request_id", rid),
 			zap.Int("status", status),
 			zap.String("error_code", string(code)),
 			zap.Error(err),
