@@ -78,6 +78,50 @@ func TestAIForecastingFeatureIsEnvironmentOverridable(t *testing.T) {
 	}
 }
 
+func TestPepperAndFeatureEnvironmentAliases(t *testing.T) {
+	t.Setenv("PEPPER_CURRENT_ID", "current-test")
+	t.Setenv("PEPPER_CURRENT", "test-current-pepper-secret")
+	t.Setenv("PEPPER_PREVIOUS_ID", "previous-test")
+	t.Setenv("PEPPER_PREVIOUS", "test-previous-pepper-secret")
+	t.Setenv("FEATURES_WEBSOCKET_NOTIFICATIONS", "false")
+	t.Setenv("FEATURES_LEDGER_AUTOPOST", "false")
+	t.Setenv("FEATURES_BRANCH_TRANSFERS", "false")
+
+	settings := viper.New()
+	settings.SetConfigType("yaml")
+	settings.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	settings.AutomaticEnv()
+	if err := settings.ReadConfig(strings.NewReader(`
+password:
+  pepper:
+    current_id: ""
+    current: ""
+    previous_id: ""
+    previous: ""
+features:
+  websocket_notifications: true
+  ledger_autopost: true
+  branch_transfers: true
+`)); err != nil {
+		t.Fatalf("read config fixture: %v", err)
+	}
+	bindEnvVars(settings)
+
+	var cfg Config
+	if err := settings.Unmarshal(&cfg, decoderOptions...); err != nil {
+		t.Fatalf("unmarshal pepper and feature config: %v", err)
+	}
+	if cfg.Password.Pepper.CurrentID != "current-test" ||
+		cfg.Password.Pepper.Current != "test-current-pepper-secret" ||
+		cfg.Password.Pepper.PreviousID != "previous-test" ||
+		cfg.Password.Pepper.Previous != "test-previous-pepper-secret" {
+		t.Fatal("password pepper environment aliases were not applied")
+	}
+	if cfg.Features.WebSocketNotifications || cfg.Features.LedgerAutopost || cfg.Features.BranchTransfers {
+		t.Fatal("plural FEATURES_* environment variables were not applied")
+	}
+}
+
 func TestAIProviderEnvironmentIsFullyBound(t *testing.T) {
 	t.Setenv("AI_PROVIDER", "gemini")
 	t.Setenv("AI_MODEL", "gemini-test")
