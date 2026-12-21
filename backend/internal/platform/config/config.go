@@ -347,6 +347,11 @@ func bindEnvVars(v *viper.Viper) {
 		"jwt.private_key_path": "JWT_PRIVATE_KEY_PATH",
 		"jwt.public_key_path":  "JWT_PUBLIC_KEY_PATH",
 
+		"password.pepper.current_id":  "PEPPER_CURRENT_ID",
+		"password.pepper.current":     "PEPPER_CURRENT",
+		"password.pepper.previous_id": "PEPPER_PREVIOUS_ID",
+		"password.pepper.previous":    "PEPPER_PREVIOUS",
+
 		"encryption.current_key_id": "FIELD_ENCRYPTION_KEY_ID",
 		"encryption.current_key":    "FIELD_ENCRYPTION_KEY",
 
@@ -403,8 +408,11 @@ func bindEnvVars(v *viper.Viper) {
 
 		"pagination.cursor_signing_key": "CURSOR_SIGNING_KEY",
 
-		"features.analytics_read_api": "FEATURES_ANALYTICS_READ_API",
-		"features.ai_forecasting":     "FEATURES_AI_FORECASTING",
+		"features.analytics_read_api":      "FEATURES_ANALYTICS_READ_API",
+		"features.ai_forecasting":          "FEATURES_AI_FORECASTING",
+		"features.websocket_notifications": "FEATURES_WEBSOCKET_NOTIFICATIONS",
+		"features.ledger_autopost":         "FEATURES_LEDGER_AUTOPOST",
+		"features.branch_transfers":        "FEATURES_BRANCH_TRANSFERS",
 
 		"telemetry.health.expose_errors": "HEALTH_EXPOSE_ERRORS",
 
