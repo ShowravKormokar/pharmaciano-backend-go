@@ -1,0 +1,428 @@
+name: Production Deploy
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+# Configure these repository/environment secrets: PROD_DB_HOST (Neon direct
+# endpoint), PROD_DB_PORT, PROD_DB_NAME, PROD_DB_USER, PROD_DB_PASSWORD,
+# JWT_SECRET, FIELD_ENCRYPTION_KEY_ID, FIELD_ENCRYPTION_KEY (base64-encoded
+# 32-byte key), and CURSOR_SIGNING_KEY (required by the app's config validator),
+# RENDER_API_DEPLOY_HOOK, RENDER_WORKER_DEPLOY_HOOK (optional),
+# RENDER_API_KEY, RENDER_API_SERVICE_ID, and (when the Worker hook is set)
+# RENDER_WORKER_SERVICE_ID, plus PRODUCTION_HEALTH_URL (the API readiness
+# endpoint, normally https://<service>/readyz). Keep Render Auto Deploy disabled
+# so migrations complete before either Render hook is called.
+jobs:
+  guard:
+    name: Confirm successful, current main CI run
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      deploy: ${{ steps.current.outputs.deploy }}
+    steps:
+      - name: Skip stale main commit
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          current_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
+          if [ "$current_sha" != "$EXPECTED_SHA" ]; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping deployment for a stale main commit."
+            exit 0
+          fi
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for OpenAPI, CodeQL, and security workflows
+        if: steps.current.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          required_workflows=(openapi-ci.yml codeql.yml security-scan.yml)
+          all_complete=false
+
+          for attempt in $(seq 1 120); do
+            pending=false
+            for workflow in "${required_workflows[@]}"; do
+              runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?head_sha=${EXPECTED_SHA}&per_page=20")"
+              run_info="$(jq -r --arg sha "$EXPECTED_SHA" '
+                [.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main")]
+                | sort_by(.created_at)
+                | last
+                | if . == null then "" else [.id, .status, (.conclusion // "")] | @tsv end
+              ' <<< "$runs")"
+
+              if [ -z "$run_info" ]; then
+                pending=true
+                continue
+              fi
+
+              read -r run_id status conclusion <<< "$run_info"
+              if [ "$status" = "completed" ]; then
+                if [ "$conclusion" != "success" ]; then
+                  echo "::error::Required workflow $workflow ended with conclusion $conclusion."
+                  exit 1
+                fi
+              else
+                pending=true
+              fi
+            done
+
+            if [ "$pending" = false ]; then
+              all_complete=true
+              break
+            fi
+            sleep 20
+          done
+
+          if [ "$all_complete" != true ]; then
+            echo "::error::Required OpenAPI, CodeQL, and security workflows did not all succeed before timeout."
+            exit 1
+          fi
+
+  migrate:
+    name: Apply production migrations
+    needs: guard
+    if: needs.guard.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - name: Check out the CI-tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Recheck main before changing the production database
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          current_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
+          if [ "$current_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::main advanced after CI; refusing to run a stale migration."
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.4
+          cache-dependency-path: backend/go.sum
+
+      - name: Validate database configuration
+        env:
+          PROD_DB_HOST: ${{ secrets.PROD_DB_HOST }}
+          PROD_DB_PORT: ${{ secrets.PROD_DB_PORT }}
+          PROD_DB_NAME: ${{ secrets.PROD_DB_NAME }}
+          PROD_DB_USER: ${{ secrets.PROD_DB_USER }}
+          PROD_DB_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          FIELD_ENCRYPTION_KEY_ID: ${{ secrets.FIELD_ENCRYPTION_KEY_ID }}
+          FIELD_ENCRYPTION_KEY: ${{ secrets.FIELD_ENCRYPTION_KEY }}
+          CURSOR_SIGNING_KEY: ${{ secrets.CURSOR_SIGNING_KEY }}
+        shell: bash
+        run: |
+          for name in PROD_DB_HOST PROD_DB_PORT PROD_DB_NAME PROD_DB_USER PROD_DB_PASSWORD \
+            JWT_SECRET FIELD_ENCRYPTION_KEY_ID FIELD_ENCRYPTION_KEY CURSOR_SIGNING_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is required for production migrations and application configuration."
+              exit 1
+            fi
+          done
+          if [ "${#JWT_SECRET}" -lt 32 ] || [ "${#CURSOR_SIGNING_KEY}" -lt 32 ]; then
+            echo "::error::JWT_SECRET and CURSOR_SIGNING_KEY must each be at least 32 characters."
+            exit 1
+          fi
+          python3 -c 'import base64, os, sys; key = base64.b64decode(os.environ["FIELD_ENCRYPTION_KEY"], validate=True); sys.exit(0 if len(key) == 32 else 1)' || {
+            echo "::error::FIELD_ENCRYPTION_KEY must be valid base64 encoding exactly 32 bytes."
+            exit 1
+          }
+
+      - name: Build and run the application's migration binary
+        working-directory: backend
+        env:
+          APP_ENV: prod
+          DB_HOST: ${{ secrets.PROD_DB_HOST }}
+          DB_PORT: ${{ secrets.PROD_DB_PORT }}
+          DB_NAME: ${{ secrets.PROD_DB_NAME }}
+          DB_USER: ${{ secrets.PROD_DB_USER }}
+          DB_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
+          DB_SSLMODE: require
+          REDIS_HOST: localhost
+          REDIS_PORT: "6379"
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          FIELD_ENCRYPTION_KEY_ID: ${{ secrets.FIELD_ENCRYPTION_KEY_ID }}
+          FIELD_ENCRYPTION_KEY: ${{ secrets.FIELD_ENCRYPTION_KEY }}
+          CURSOR_SIGNING_KEY: ${{ secrets.CURSOR_SIGNING_KEY }}
+          REFRESH_COOKIE_SECURE: "true"
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p bin
+          go build -o bin/migrate ./cmd/migrate
+          ./bin/migrate -direction up
+
+  deploy-api:
+    name: Deploy API to Render
+    needs: [guard, migrate]
+    if: needs.guard.outputs.deploy == 'true' && needs.migrate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: production
+    steps:
+      - name: Recheck main before triggering Render
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          current_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
+          if [ "$current_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::main advanced after migration; refusing to trigger a stale Render deployment."
+            exit 1
+          fi
+
+      - name: Start and verify the Render API deployment
+        env:
+          API_DEPLOY_HOOK: ${{ secrets.RENDER_API_DEPLOY_HOOK }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_API_SERVICE_ID: ${{ secrets.RENDER_API_SERVICE_ID }}
+          HEALTH_URL: ${{ secrets.PRODUCTION_HEALTH_URL }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in API_DEPLOY_HOOK RENDER_API_KEY RENDER_API_SERVICE_ID HEALTH_URL; do
+            if [ -z "${!name}" ]; then
+              echo "::error::A required Render API deployment setting is missing: $name."
+              exit 1
+            fi
+          done
+
+          list_deploys() {
+            curl --fail --silent --show-error --max-time 20 \
+              -H "Authorization: Bearer $RENDER_API_KEY" \
+              -H "Accept: application/json" \
+              "https://api.render.com/v1/services/${RENDER_API_SERVICE_ID}/deploys?limit=1" \
+              2>/dev/null
+          }
+
+          latest="$(list_deploys)" || {
+            echo "::error::Unable to query the Render API deployment status."
+            exit 1
+          }
+          read -r latest_status latest_commit <<< "$(python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          item = data[0] if isinstance(data, list) and data else data
+          deploy = item.get("deploy", item) if isinstance(item, dict) else {}
+          commit = deploy.get("commit") or {}
+          print(deploy.get("status", ""), commit.get("id", ""))
+          ' <<< "$latest")"
+
+          if [ "$latest_status" = "live" ] && [ "$latest_commit" = "$EXPECTED_SHA" ]; then
+            echo "The expected commit is already live; no new API deployment is needed."
+          else
+            started_at="$(date -u +%s)"
+            hook_status="$(curl --silent --show-error --output /dev/null \
+              --write-out '%{http_code}' --max-time 30 --request POST "$API_DEPLOY_HOOK" 2>/dev/null)" || {
+              echo "::error::The Render API deploy hook request failed."
+              exit 1
+            }
+            if [[ ! "$hook_status" =~ ^2[0-9][0-9]$ ]]; then
+              echo "::error::The Render API deploy hook returned HTTP $hook_status."
+              exit 1
+            fi
+
+            completed=false
+            for attempt in $(seq 1 90); do
+              deploys="$(list_deploys)" || {
+                echo "::error::Unable to query Render deployment status (attempt $attempt)."
+                exit 1
+              }
+              read -r status commit created_epoch <<< "$(python3 -c '
+          import datetime, json, sys
+          data = json.load(sys.stdin)
+          item = data[0] if isinstance(data, list) and data else data
+          deploy = item.get("deploy", item) if isinstance(item, dict) else {}
+          commit = deploy.get("commit") or {}
+          created_at = deploy.get("createdAt", "")
+          created_epoch = int(datetime.datetime.fromisoformat(created_at.replace("Z", "+00:00")).timestamp()) if created_at else 0
+          print(deploy.get("status", ""), commit.get("id", ""), created_epoch)
+          ' <<< "$deploys")"
+
+              if [ "$created_epoch" -ge "$started_at" ]; then
+                if [ "$commit" != "$EXPECTED_SHA" ]; then
+                  echo "::error::Render started a deployment for a commit other than the CI-tested commit."
+                  exit 1
+                fi
+                case "$status" in
+                  live) completed=true; break ;;
+                  build_failed|update_failed|canceled|deactivated)
+                    echo "::error::Render API deployment ended with status $status."
+                    exit 1
+                    ;;
+                esac
+              fi
+              sleep 20
+            done
+
+            if [ "$completed" != true ]; then
+              echo "::error::Render did not report the expected API commit as live before the timeout."
+              exit 1
+            fi
+          fi
+
+  deploy-worker:
+    name: Deploy Worker to Render
+    needs: [guard, migrate, deploy-api]
+    if: needs.guard.outputs.deploy == 'true' && needs.deploy-api.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: production
+    steps:
+      - name: Trigger and verify the independently configured Worker deployment
+        env:
+          WORKER_DEPLOY_HOOK: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          WORKER_SERVICE_ID: ${{ secrets.RENDER_WORKER_SERVICE_ID }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$WORKER_DEPLOY_HOOK" ]; then
+            echo "Worker deploy hook is not configured; skipping the Worker deployment."
+            exit 0
+          fi
+          if [ -z "$RENDER_API_KEY" ] || [ -z "$WORKER_SERVICE_ID" ]; then
+            echo "::error::RENDER_API_KEY and RENDER_WORKER_SERVICE_ID are required when the Worker hook is configured."
+            exit 1
+          fi
+          current_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
+          if [ "$current_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::main advanced after the API deployment; refusing to trigger a stale Worker deployment."
+            exit 1
+          fi
+
+          list_deploys() {
+            curl --fail --silent --show-error --max-time 20 \
+              -H "Authorization: Bearer $RENDER_API_KEY" \
+              -H "Accept: application/json" \
+              "https://api.render.com/v1/services/${WORKER_SERVICE_ID}/deploys?limit=1" \
+              2>/dev/null
+          }
+          latest="$(list_deploys)" || {
+            echo "::error::Unable to query the Render Worker deployment status."
+            exit 1
+          }
+          read -r latest_status latest_commit <<< "$(python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          item = data[0] if isinstance(data, list) and data else data
+          deploy = item.get("deploy", item) if isinstance(item, dict) else {}
+          commit = deploy.get("commit") or {}
+          print(deploy.get("status", ""), commit.get("id", ""))
+          ' <<< "$latest")"
+
+          if [ "$latest_status" = "live" ] && [ "$latest_commit" = "$EXPECTED_SHA" ]; then
+            echo "The expected commit is already live on the Worker; no new deployment is needed."
+            exit 0
+          fi
+
+          started_at="$(date -u +%s)"
+          hook_status="$(curl --silent --show-error --output /dev/null \
+            --write-out '%{http_code}' --max-time 30 --request POST "$WORKER_DEPLOY_HOOK" 2>/dev/null)" || {
+            echo "::error::The Render Worker deploy hook request failed."
+            exit 1
+          }
+          if [[ ! "$hook_status" =~ ^2[0-9][0-9]$ ]]; then
+            echo "::error::The Render Worker deploy hook returned HTTP $hook_status."
+            exit 1
+          fi
+
+          for attempt in $(seq 1 90); do
+            deploys="$(list_deploys)" || {
+              echo "::error::Unable to query Render Worker deployment status (attempt $attempt)."
+              exit 1
+            }
+            read -r status commit created_epoch <<< "$(python3 -c '
+          import datetime, json, sys
+          data = json.load(sys.stdin)
+          item = data[0] if isinstance(data, list) and data else data
+          deploy = item.get("deploy", item) if isinstance(item, dict) else {}
+          commit = deploy.get("commit") or {}
+          created_at = deploy.get("createdAt", "")
+          created_epoch = int(datetime.datetime.fromisoformat(created_at.replace("Z", "+00:00")).timestamp()) if created_at else 0
+          print(deploy.get("status", ""), commit.get("id", ""), created_epoch)
+          ' <<< "$deploys")"
+
+            if [ "$created_epoch" -ge "$started_at" ]; then
+              if [ "$commit" != "$EXPECTED_SHA" ]; then
+                echo "::error::Render started a Worker deployment for a commit other than the CI-tested commit."
+                exit 1
+              fi
+              case "$status" in
+                live) echo "Render reports the expected Worker commit is live."; exit 0 ;;
+                build_failed|update_failed|canceled|deactivated)
+                  echo "::error::Render Worker deployment ended with status $status."
+                  exit 1
+                  ;;
+              esac
+            fi
+            sleep 20
+          done
+          echo "::error::Render did not report the expected Worker commit as live before the timeout."
+          exit 1
+          fi
+
+  verify-api:
+    name: Verify API health after Render hooks
+    needs: [guard, deploy-api, deploy-worker]
+    if: >-
+      needs.guard.outputs.deploy == 'true' &&
+      needs.deploy-api.result == 'success' &&
+      needs.deploy-worker.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - name: Wait for the deployed API health endpoint
+        env:
+          HEALTH_URL: ${{ secrets.PRODUCTION_HEALTH_URL }}
+        shell: bash
+        run: |
+          if [ -z "$HEALTH_URL" ]; then
+            echo "::error::PRODUCTION_HEALTH_URL is required for deployment verification."
+            exit 1
+          fi
+          for attempt in $(seq 1 30); do
+            status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              --max-time 10 "$HEALTH_URL" 2>/dev/null || true)"
+            if [ "$status" = "200" ]; then
+              echo "API health endpoint returned HTTP 200 after Render deployment."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The API health endpoint did not return HTTP 200 after deployment."
+          exit 1
