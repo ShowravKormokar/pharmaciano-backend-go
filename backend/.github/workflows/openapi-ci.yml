@@ -1,0 +1,104 @@
+name: OpenAPI Contract CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openapi-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: Validate OpenAPI contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select base contract revision
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            base_sha="$PR_BASE_SHA"
+          else
+            base_sha="$PUSH_BEFORE_SHA"
+          fi
+
+          if [[ -z "$base_sha" || "$base_sha" =~ ^0+$ ]]; then
+            echo "compare=false" >> "$GITHUB_OUTPUT"
+            echo "No parent revision is available for this event; contract comparison is not applicable."
+          elif [[ "$base_sha" == "$HEAD_SHA" ]]; then
+            echo "::error::Refusing to compare the contract against the same commit."
+            exit 1
+          else
+            echo "compare=true" >> "$GITHUB_OUTPUT"
+            echo "sha=$base_sha" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out base revision without changing repository paths
+        if: steps.base.outputs.compare == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          path: base
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.4
+          cache-dependency-path: backend/go.sum
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned OpenAPI tools
+        working-directory: backend
+        run: |
+          go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.4.1
+          go install github.com/Tufin/oasdiff@v1.11.7
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          npm install --global @redocly/cli@1.25.15
+
+      - name: Validate references, lint, generate, detect drift, and build
+        working-directory: backend
+        run: |
+          make oapi-check
+          make -B oapi-lint
+          make oapi-drift
+          make oapi-generate oapi-client
+          make oapi-validate
+          go build ./...
+
+      - name: Bundle base contract and compare for breaking changes
+        if: steps.base.outputs.compare == 'true'
+        working-directory: .
+        run: |
+          test -f base/backend/api/openapi/openapi.yaml || {
+            echo "::error::The selected base revision has no OpenAPI entrypoint."
+            exit 1
+          }
+          redocly bundle base/backend/api/openapi/openapi.yaml \
+            --output base/openapi.yaml \
+            --config base/backend/api/openapi/config/redocly.yaml
+          make -C backend oapi-diff OAS_BASE=../base/openapi.yaml
+
+      - name: Report unavailable comparison base
+        if: steps.base.outputs.compare != 'true'
+        run: echo "No valid base contract revision exists; breaking-change comparison was not run."
