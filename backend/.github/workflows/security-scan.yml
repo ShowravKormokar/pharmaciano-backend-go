@@ -1,145 +1,206 @@
-# =============================================================================
-# Security scanning — gosec, govulncheck, Trivy (repo + image), Gitleaks.
-# Runs on PR, weekly cron, and manual dispatch.
-# =============================================================================
-
 name: Security Scan
 
 on:
   pull_request:
-    branches: [main, develop]
   push:
     branches: [main]
   schedule:
-    - cron: "0 3 * * 1"      # Every Monday 03:00 UTC
-  workflow_dispatch:
+    - cron: "41 5 * * 1"
 
 permissions:
   contents: read
-  security-events: write     # Upload SARIF to Code Scanning
+  security-events: write
 
-env:
-  GO_VERSION: "1.22"
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # gosec — static analysis for Go security issues
-  # ---------------------------------------------------------------------------
-  gosec:
-    name: gosec
+  scan:
+    name: Scan source and container images
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - name: Check out source
+        uses: actions/checkout@v4
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          fetch-depth: 0
 
-      - name: Run gosec
-        uses: securego/gosec@master
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          args: "-no-fail -exclude-dir=tests/load -exclude-dir=vendor -fmt sarif -out gosec.sarif ./..."
+          go-version: 1.26.4
+          cache-dependency-path: backend/go.sum
 
-      - name: Upload SARIF
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: gosec.sarif
-          category: gosec
+      - name: Install pinned Go security scanners
+        working-directory: backend
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          go install github.com/gitleaks/gitleaks/v8@v8.30.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-  # ---------------------------------------------------------------------------
-  # govulncheck — Go module vulnerability database
-  # ---------------------------------------------------------------------------
-  govulncheck:
-    name: govulncheck
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - name: Run gosec and write SARIF
+        id: gosec
+        continue-on-error: true
+        working-directory: backend
+        run: gosec -fmt sarif -out gosec.sarif ./...
 
       - name: Run govulncheck
+        id: govulncheck
+        continue-on-error: true
+        working-directory: backend
         run: govulncheck ./...
 
-  # ---------------------------------------------------------------------------
-  # Trivy — filesystem scan (dependencies + configs)
-  # ---------------------------------------------------------------------------
-  trivy-fs:
-    name: Trivy (filesystem)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
+      - name: Run Gitleaks with redacted output
+        id: gitleaks
+        continue-on-error: true
+        run: gitleaks git --redact --report-format sarif --report-path gitleaks.sarif
 
-      - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@master
+      - name: Run Trivy filesystem scan
+        id: trivy-fs
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@0.36.0
         with:
+          version: v0.77.0
           scan-type: fs
-          scan-ref: "."
+          scan-ref: .
+          scanners: vuln,misconfig
+          severity: CRITICAL,HIGH
+          exit-code: "1"
           format: sarif
           output: trivy-fs.sarif
-          severity: CRITICAL,HIGH,MEDIUM
-          ignore-unfixed: true
 
-      - name: Upload SARIF
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build API image for scanning
+        id: build-api
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: backend/deployments/docker/api.Dockerfile
+          push: false
+          load: true
+          tags: pharmaciano-erp-api:security-scan
+
+      - name: Scan API image
+        id: trivy-api
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: pharmaciano-erp-api:security-scan
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          format: sarif
+          output: trivy-api.sarif
+
+      - name: Build Worker image for scanning
+        id: build-worker
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: backend/deployments/docker/worker.Dockerfile
+          push: false
+          load: true
+          tags: pharmaciano-erp-worker:security-scan
+
+      - name: Scan Worker image
+        id: trivy-worker
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: pharmaciano-erp-worker:security-scan
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          format: sarif
+          output: trivy-worker.sarif
+
+      - name: Upload gosec SARIF
+        if: >-
+          always() &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository) &&
+          hashFiles('backend/gosec.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: backend/gosec.sarif
+          category: gosec
+
+      - name: Upload Gitleaks SARIF
+        if: >-
+          always() &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository) &&
+          hashFiles('gitleaks.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks
+
+      - name: Upload Trivy filesystem SARIF
+        if: >-
+          always() &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository) &&
+          hashFiles('trivy-fs.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: trivy-fs.sarif
-          category: trivy-fs
+          category: trivy-filesystem
 
-  # ---------------------------------------------------------------------------
-  # Trivy — Docker image scan (built ad-hoc, not pushed)
-  # ---------------------------------------------------------------------------
-  trivy-image:
-    name: Trivy (image)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Build API image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deployments/docker/api.Dockerfile
-          push: false
-          load: true
-          tags: pharmaciano-api:scan
-
-      - name: Scan API image
-        uses: aquasecurity/trivy-action@master
-        with:
-          image-ref: pharmaciano-api:scan
-          format: sarif
-          output: trivy-image.sarif
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-
-      - name: Upload SARIF
+      - name: Upload Trivy API image SARIF
+        if: >-
+          always() &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository) &&
+          hashFiles('trivy-api.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: trivy-image.sarif
-          category: trivy-image
+          sarif_file: trivy-api.sarif
+          category: trivy-api
 
-  # ---------------------------------------------------------------------------
-  # Gitleaks — secret scanning
-  # ---------------------------------------------------------------------------
-  gitleaks:
-    name: Gitleaks
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
+      - name: Upload Trivy Worker image SARIF
+        if: >-
+          always() &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository) &&
+          hashFiles('trivy-worker.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-worker.sarif
+          category: trivy-worker
 
-      - name: Run Gitleaks
-        uses: gitleaks/gitleaks-action@v2
+      - name: Enforce scanner and image-build results
+        if: always()
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GOSEC_RESULT: ${{ steps.gosec.outcome }}
+          GOVULNCHECK_RESULT: ${{ steps.govulncheck.outcome }}
+          GITLEAKS_RESULT: ${{ steps.gitleaks.outcome }}
+          TRIVY_FS_RESULT: ${{ steps.trivy-fs.outcome }}
+          BUILD_API_RESULT: ${{ steps.build-api.outcome }}
+          TRIVY_API_RESULT: ${{ steps.trivy-api.outcome }}
+          BUILD_WORKER_RESULT: ${{ steps.build-worker.outcome }}
+          TRIVY_WORKER_RESULT: ${{ steps.trivy-worker.outcome }}
+        run: |
+          failed=0
+          for result in \
+            "$GOSEC_RESULT" "$GOVULNCHECK_RESULT" "$GITLEAKS_RESULT" \
+            "$TRIVY_FS_RESULT" "$BUILD_API_RESULT" "$TRIVY_API_RESULT" \
+            "$BUILD_WORKER_RESULT" "$TRIVY_WORKER_RESULT"; do
+            if [ "$result" != "success" ]; then
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::At least one security scanner or image build failed."
+            exit 1
+          fi
