@@ -1,0 +1,138 @@
+name: Manual Production Seeder
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: Type SEED PRODUCTION to acknowledge the target database
+        required: true
+        type: string
+      seed_roles:
+        description: Seed roles and permissions (--roles)
+        required: true
+        default: false
+        type: boolean
+      seed_user:
+        description: Seed the Super Admin (--user)
+        required: true
+        default: false
+        type: boolean
+      seed_organization:
+        description: Seed organization, branch, and warehouse (--org)
+        required: true
+        default: false
+        type: boolean
+      seed_masterdata:
+        description: Seed master data (--masterdata)
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-seed
+  cancel-in-progress: false
+
+# Configure the production environment secrets only as required:
+# PROD_DB_HOST, PROD_DB_PORT, PROD_DB_NAME, PROD_DB_USER, PROD_DB_PASSWORD,
+# JWT_SECRET, FIELD_ENCRYPTION_KEY_ID, FIELD_ENCRYPTION_KEY (base64-encoded
+# 32-byte key), and CURSOR_SIGNING_KEY (required by the app's config validator).
+# When seed_user is selected, also set SUPER_ADMIN_EMAIL and
+# SUPER_ADMIN_INITIAL_PASSWORD. The Seeder's documented flags are --roles,
+# --user, --org, and --masterdata; system settings and ledger seed behavior are
+# part of the application command and are not independently selectable.
+jobs:
+  seed:
+    name: Run approved production Seeder
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - name: Require explicit production confirmation
+        env:
+          CONFIRMATION: ${{ inputs.confirm_production }}
+          SEED_USER: ${{ inputs.seed_user }}
+          PROD_DB_HOST: ${{ secrets.PROD_DB_HOST }}
+          PROD_DB_PORT: ${{ secrets.PROD_DB_PORT }}
+          PROD_DB_NAME: ${{ secrets.PROD_DB_NAME }}
+          PROD_DB_USER: ${{ secrets.PROD_DB_USER }}
+          PROD_DB_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          FIELD_ENCRYPTION_KEY_ID: ${{ secrets.FIELD_ENCRYPTION_KEY_ID }}
+          FIELD_ENCRYPTION_KEY: ${{ secrets.FIELD_ENCRYPTION_KEY }}
+          CURSOR_SIGNING_KEY: ${{ secrets.CURSOR_SIGNING_KEY }}
+          SUPER_ADMIN_EMAIL: ${{ secrets.SUPER_ADMIN_EMAIL }}
+          SUPER_ADMIN_INITIAL_PASSWORD: ${{ secrets.SUPER_ADMIN_INITIAL_PASSWORD }}
+        shell: bash
+        run: |
+          if [ "$CONFIRMATION" != "SEED PRODUCTION" ]; then
+            echo "::error::Confirmation must exactly match SEED PRODUCTION."
+            exit 1
+          fi
+          for name in PROD_DB_HOST PROD_DB_PORT PROD_DB_NAME PROD_DB_USER PROD_DB_PASSWORD \
+            JWT_SECRET FIELD_ENCRYPTION_KEY_ID FIELD_ENCRYPTION_KEY CURSOR_SIGNING_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is required to run the production Seeder."
+              exit 1
+            fi
+          done
+          if [ "${#JWT_SECRET}" -lt 32 ] || [ "${#CURSOR_SIGNING_KEY}" -lt 32 ]; then
+            echo "::error::JWT_SECRET and CURSOR_SIGNING_KEY must each be at least 32 characters."
+            exit 1
+          fi
+          python3 -c 'import base64, os, sys; key = base64.b64decode(os.environ["FIELD_ENCRYPTION_KEY"], validate=True); sys.exit(0 if len(key) == 32 else 1)' || {
+            echo "::error::FIELD_ENCRYPTION_KEY must be valid base64 encoding exactly 32 bytes."
+            exit 1
+          }
+          if [ "$SEED_USER" = "true" ] &&
+            { [ -z "$SUPER_ADMIN_EMAIL" ] || [ -z "$SUPER_ADMIN_INITIAL_PASSWORD" ]; }; then
+            echo "::error::Super Admin email and initial-password secrets are required when seed_user is selected."
+            exit 1
+          fi
+
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.4
+          cache-dependency-path: backend/go.sum
+
+      - name: Build and run the application's Seeder
+        working-directory: backend
+        env:
+          APP_ENV: prod
+          DB_HOST: ${{ secrets.PROD_DB_HOST }}
+          DB_PORT: ${{ secrets.PROD_DB_PORT }}
+          DB_NAME: ${{ secrets.PROD_DB_NAME }}
+          DB_USER: ${{ secrets.PROD_DB_USER }}
+          DB_PASSWORD: ${{ secrets.PROD_DB_PASSWORD }}
+          DB_SSLMODE: require
+          REDIS_HOST: localhost
+          REDIS_PORT: "6379"
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          FIELD_ENCRYPTION_KEY_ID: ${{ secrets.FIELD_ENCRYPTION_KEY_ID }}
+          FIELD_ENCRYPTION_KEY: ${{ secrets.FIELD_ENCRYPTION_KEY }}
+          CURSOR_SIGNING_KEY: ${{ secrets.CURSOR_SIGNING_KEY }}
+          REFRESH_COOKIE_SECURE: "true"
+          SUPER_ADMIN_EMAIL: ${{ secrets.SUPER_ADMIN_EMAIL }}
+          SUPER_ADMIN_INITIAL_PASSWORD: ${{ secrets.SUPER_ADMIN_INITIAL_PASSWORD }}
+          SEED_ROLES: ${{ inputs.seed_roles }}
+          SEED_USER: ${{ inputs.seed_user }}
+          SEED_ORGANIZATION: ${{ inputs.seed_organization }}
+          SEED_MASTERDATA: ${{ inputs.seed_masterdata }}
+          CGO_ENABLED: "0"
+        shell: bash
+        run: |
+          mkdir -p bin
+          go build -o bin/seed ./cmd/seed
+          args=(
+            "--roles=$SEED_ROLES"
+            "--user=$SEED_USER"
+            "--org=$SEED_ORGANIZATION"
+            "--masterdata=$SEED_MASTERDATA"
+          )
+          ./bin/seed "${args[@]}"
