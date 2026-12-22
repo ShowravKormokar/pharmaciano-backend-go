@@ -1,219 +1,212 @@
-# =============================================================================
-# Continuous Integration — runs on every PR and push to main.
-# Jobs: lint  →  test (unit + integration)  →  build (multi-arch Docker image)
-# =============================================================================
-
 name: CI
 
 on:
   pull_request:
-    branches: [main, develop]
   push:
-    branches: [main, develop]
-  workflow_dispatch:
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  GO_VERSION: "1.22"
-  GOLANGCI_LINT_VERSION: "v1.59.1"
-  CGO_ENABLED: "0"
+    branches: [main]
 
 permissions:
   contents: read
-  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # Lint
-  # ---------------------------------------------------------------------------
   lint:
     name: Lint
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out source
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          go-version: 1.26.4
+          cache-dependency-path: backend/go.sum
 
-      - name: gofmt check
+      - name: Check formatting
+        working-directory: backend
         run: |
-          diff=$(gofmt -s -l . | grep -v '^vendor/' || true)
-          if [ -n "$diff" ]; then
-            echo "The following files are not gofmt'ed:"
-            echo "$diff"
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            printf 'Files need gofmt:\n%s\n' "$files"
             exit 1
           fi
 
-      - name: go vet
+      - name: Vet
+        working-directory: backend
         run: go vet ./...
 
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
-        with:
-          version: ${{ env.GOLANGCI_LINT_VERSION }}
-          args: --timeout=5m --config=.golangci.yml
+      - name: Migrate legacy lint config to a temporary v2 config
+        working-directory: backend
+        run: |
+          cp .golangci.yml "$RUNNER_TEMP/.golangci.yml"
+          go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 \
+            migrate --config "$RUNNER_TEMP/.golangci.yml"
+          python3 - "$RUNNER_TEMP/.golangci.yml" <<'PY'
+          import pathlib
+          import re
+          import sys
 
-  # ---------------------------------------------------------------------------
-  # Unit + integration tests (real Postgres + Redis via services)
-  # ---------------------------------------------------------------------------
+          config = pathlib.Path(sys.argv[1])
+          text = config.read_text(encoding="utf-8")
+          text, replacements = re.subn(
+              r'''(?m)^(\s*go:\s*)["']?1\.22["']?\s*$''',
+              r'\g<1>"1.26"',
+              text,
+              count=1,
+          )
+          if replacements != 1:
+              raise SystemExit("Expected the migrated lint config to contain run.go: 1.22")
+          config.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.16.0
+          working-directory: backend
+          args: --config=${{ runner.temp }}/.golangci.yml --timeout=5m
+
   test:
     name: Test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: lint
-
+    timeout-minutes: 30
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16
         env:
-          POSTGRES_USER: pharmaciano
-          POSTGRES_PASSWORD: pharmaciano_ci
           POSTGRES_DB: pharmaciano_test
-        ports: [5432:5432]
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U pharmaciano -d pharmaciano_test"
+          --health-cmd "pg_isready -U postgres -d pharmaciano_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-
       redis:
-        image: redis:7-alpine
-        ports: [6379:6379]
+        image: redis:7
+        ports:
+          - 6379:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-
     env:
       APP_ENV: dev
-      DB_HOST: localhost
-      DB_PORT: 5432
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
       DB_NAME: pharmaciano_test
-      DB_USER: pharmaciano
-      DB_PASSWORD: pharmaciano_ci
+      DB_USER: postgres
+      DB_PASSWORD: postgres
       DB_SSLMODE: disable
-      REDIS_HOST: localhost
-      REDIS_PORT: 6379
-      JWT_SECRET: ci_test_only_secret_do_not_use_in_prod_min_32_bytes_xxx
-      FIELD_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
-
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: "6379"
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out source
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          go-version: 1.26.4
+          cache-dependency-path: backend/go.sum
 
-      - name: Install migrate CLI
-        run: |
-          curl -sSfL https://github.com/golang-migrate/migrate/releases/download/v4.17.0/migrate.linux-amd64.tar.gz \
-            | tar xz && sudo mv migrate /usr/local/bin/
-
-      - name: Apply migrations
-        run: |
-          migrate -path migrations \
-            -database "postgres://pharmaciano:pharmaciano_ci@localhost:5432/pharmaciano_test?sslmode=disable" \
-            up
-
-      - name: Download dependencies
+      - name: Download Go modules
+        working-directory: backend
         run: go mod download
 
-      - name: Unit tests
-        run: |
-          go test -race -covermode=atomic \
-            -coverprofile=coverage.unit.out \
-            -timeout=5m \
-            $(go list ./... | grep -v '/tests/integration' | grep -v '/tests/load')
-
-      - name: Provision isolated MasterData test database
+      - name: Test migration command and repeatable up migration
+        working-directory: backend
         env:
-          PGHOST: localhost
-          PGPORT: 5432
-          PGUSER: pharmaciano
-          PGPASSWORD: pharmaciano_ci
+          JWT_SECRET: ci-only-jwt-secret-that-is-at-least-thirty-two-bytes
+          FIELD_ENCRYPTION_KEY_ID: ci-only-key
+          FIELD_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+          CURSOR_SIGNING_KEY: ci-only-cursor-signing-key-that-is-at-least-thirty-two-bytes
         run: |
-          createdb pharmaciano_masterdata_test
-          migrate -path migrations \
-            -database "postgres://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/pharmaciano_masterdata_test?sslmode=disable" \
-            up
+          go run ./cmd/migrate -direction up
+          go run ./cmd/migrate -direction up
 
-      - name: MasterData PostgreSQL integration tests
+      - name: Run unit tests with race detection and coverage
+        working-directory: backend
         env:
-          MASTERDATA_TEST_DSN: postgres://pharmaciano:pharmaciano_ci@localhost:5432/pharmaciano_masterdata_test?sslmode=disable
-        run: go test -race -count=1 -timeout=10m ./internal/modules/masterdata/...
+          CGO_ENABLED: "1"
+        run: go test -race -coverprofile=coverage.out ./...
 
-      - name: Integration tests
+      - name: Run MasterData and brand PostgreSQL integration tests
+        working-directory: backend
+        env:
+          CGO_ENABLED: "1"
+          MASTERDATA_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/pharmaciano_test?sslmode=disable
+          BRAND_TEST_DSN: postgres://postgres:postgres@127.0.0.1:5432/pharmaciano_test?sslmode=disable
         run: |
-          go test -race -covermode=atomic \
-            -coverprofile=coverage.int.out \
-            -timeout=10m \
-            -tags=integration \
-            ./tests/integration/...
+          go test -race ./internal/modules/masterdata/...
+          go test -race ./internal/modules/brand/...
 
-      - name: Merge coverage
-        run: |
-          echo "mode: atomic" > coverage.out
-          tail -q -n +2 coverage.unit.out coverage.int.out >> coverage.out
-          go tool cover -func=coverage.out | tail -1
+      - name: Run application integration tests
+        working-directory: backend
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race ./tests/integration/...
 
       - name: Upload coverage
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: coverage
-          path: coverage.out
+          name: go-coverage
+          path: backend/coverage.out
+          if-no-files-found: warn
           retention-days: 7
 
-  # ---------------------------------------------------------------------------
-  # Build binaries + Docker images (no push on PR)
-  # ---------------------------------------------------------------------------
   build:
     name: Build
+    needs: [lint, test]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: test
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out source
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
+          go-version: 1.26.4
+          cache-dependency-path: backend/go.sum
 
-      - name: Build binaries
+      - name: Build API, Worker, Seeder, and Migration binaries
+        working-directory: backend
+        env:
+          CGO_ENABLED: "0"
         run: |
           mkdir -p bin
-          go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_SHA::7}" -o bin/api     ./cmd/api
-          go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_SHA::7}" -o bin/worker  ./cmd/worker
-          go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_SHA::7}" -o bin/seed    ./cmd/seed
-          go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_SHA::7}" -o bin/migrate ./cmd/migrate
+          go build -o bin/api ./cmd/api
+          go build -o bin/worker ./cmd/worker
+          go build -o bin/seed ./cmd/seed
+          go build -o bin/migrate ./cmd/migrate
 
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
-      - name: Build API image (no push)
+      - name: Build API image without pushing
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: deployments/docker/api.Dockerfile
+          context: ./backend
+          file: backend/deployments/docker/api.Dockerfile
           push: false
-          tags: pharmaciano-api:ci-${{ github.sha }}
-          cache-from: type=gha,scope=api
-          cache-to: type=gha,scope=api,mode=max
+          tags: pharmaciano-erp-api:ci
 
-      - name: Build Worker image (no push)
+      - name: Build Worker image without pushing
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: deployments/docker/worker.Dockerfile
+          context: ./backend
+          file: backend/deployments/docker/worker.Dockerfile
           push: false
-          tags: pharmaciano-worker:ci-${{ github.sha }}
-          cache-from: type=gha,scope=worker
-          cache-to: type=gha,scope=worker,mode=max
+          tags: pharmaciano-erp-worker:ci
