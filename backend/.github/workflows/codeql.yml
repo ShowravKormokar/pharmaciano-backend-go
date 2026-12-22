@@ -1,66 +1,49 @@
-# =============================================================================
-# CodeQL — GitHub Advanced Security static analysis for Go.
-# Runs on PR, push to main, and weekly cron.
-# =============================================================================
-
 name: CodeQL
 
 on:
   pull_request:
-    branches: [main, develop]
   push:
     branches: [main]
   schedule:
-    - cron: "0 4 * * 2"     # Every Tuesday 04:00 UTC
-  workflow_dispatch:
+    - cron: "23 4 * * 1"
 
 permissions:
-  actions: read
   contents: read
   security-events: write
 
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   analyze:
-    name: Analyze (Go)
+    name: Analyze Go
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
-    strategy:
-      fail-fast: false
-      matrix:
-        language: [go]
-
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out source
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
-          cache: true
+          go-version: 1.26.4
+          cache-dependency-path: backend/go.sum
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:
-          languages: ${{ matrix.language }}
+          languages: go
+          build-mode: manual
           queries: security-extended,security-and-quality
-          config: |
-            paths-ignore:
-              - vendor
-              - tests/load
-              - migrations
-              - docs
-              - deployments
-              - internal/generated
-              - tests/mocks
 
-      - name: Build
+      - name: Build Go module for CodeQL
+        working-directory: backend
         run: |
-          go build ./cmd/api
-          go build ./cmd/worker
-          go build ./cmd/seed
-          go build ./cmd/migrate
+          go mod download
+          go build ./...
 
-      - name: Perform CodeQL analysis
+      - name: Analyze
         uses: github/codeql-action/analyze@v3
         with:
-          category: "/language:${{ matrix.language }}"
+          category: /language:go
